@@ -1,0 +1,84 @@
+import asyncio
+import concurrent.futures
+from winrt.windows.media.control import (
+    GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+)
+
+PLUGIN = {
+    "name": "spotify_background_control",
+    "description": (
+        "Controls Spotify playback silently in the background on Windows without focusing "
+        "the window or affecting other media players. Supports next, previous, play, pause, "
+        "play-pause, and checking the current song."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {
+                "type": "STRING",
+                "description": (
+                    "The playback action to perform: 'next', 'previous', 'play', "
+                    "'pause', 'play-pause', or 'status'."
+                ),
+            },
+        },
+        "required": ["action"],
+    },
+}
+
+
+async def _control_spotify(action: str) -> str:
+    manager = await MediaManager.request_async()
+    sessions = manager.get_sessions()
+
+    spotify_session = None
+    for session in sessions:
+        app_id = (session.source_app_user_model_id or "").lower()
+        if "spotify" in app_id:
+            spotify_session = session
+            break
+
+    if not spotify_session:
+        return "Spotify is not currently running or has no active media session."
+
+    if action == "next":
+        await spotify_session.try_skip_next_async()
+        await asyncio.sleep(0.3)
+        info = await spotify_session.try_get_media_properties_async()
+        return f"Skipped to next track: {info.title} by {info.artist}" if info.title else "Skipped to next track."
+
+    if action == "previous":
+        await spotify_session.try_skip_previous_async()
+        await asyncio.sleep(0.3)
+        info = await spotify_session.try_get_media_properties_async()
+        return f"Went to previous track: {info.title} by {info.artist}" if info.title else "Went to previous track."
+
+    if action == "play":
+        await spotify_session.try_play_async()
+        return "Spotify playback resumed."
+
+    if action == "pause":
+        await spotify_session.try_pause_async()
+        return "Spotify playback paused."
+
+    if action == "play-pause":
+        await spotify_session.try_toggle_play_pause_async()
+        return "Toggled Spotify play/pause."
+
+    if action == "status":
+        info = await spotify_session.try_get_media_properties_async()
+        playback = spotify_session.get_playback_info()
+        state = str(playback.playback_status).split(".")[-1] if playback else "Unknown"
+        return f"Spotify ({state}): {info.title} by {info.artist}" if info.title else f"Spotify status: {state}"
+
+    return "Unsupported action. Use: next, previous, play, pause, play-pause, or status."
+
+
+def run(parameters: dict, **kwargs) -> str:
+    action = str(parameters.get("action", "")).strip().lower()
+    try:
+        asyncio.get_running_loop()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, _control_spotify(action)).result()
+    except RuntimeError:
+        return asyncio.run(_control_spotify(action))
