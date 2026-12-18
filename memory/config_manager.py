@@ -52,8 +52,8 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'JARVIS' if not set."""
-    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
+    """Return the configured assistant name, or 'ULTRAVIS' if not set."""
+    return load_api_keys().get("assistant_name", "ULTRAVIS") or "ULTRAVIS"
 
 
 def get_user_name() -> str:
@@ -70,7 +70,7 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    data["assistant_name"] = assistant_name.strip() or "JARVIS"
+    data["assistant_name"] = assistant_name.strip() or "ULTRAVIS"
     data["user_name"] = user_name.strip()
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
@@ -181,20 +181,18 @@ HUD_STYLES = ("face", "core")
 
 
 def get_hud_style() -> str:
-    """Which centrepiece the HUD draws: the animated head, or the reactor core.
+    """Which centrepiece the HUD draws: the reactor core or the animated head.
 
-    Taste, not capability — both render in the same software painter and cost
-    about the same. Defaults to the head because that is what MARK LIV shipped
-    with; anyone who preferred the older look can switch back in ⚙ and the
-    choice survives a restart.
+    Defaults to 'core' for the ULTRAVIS radial telemetry HUD; users can switch
+    between 'core' and 'face' from the settings drawer or gestures.
     """
-    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
-    return v if v in HUD_STYLES else "face"
+    v = str(load_api_keys().get("hud_style", "core")).strip().lower()
+    return v if v in HUD_STYLES else "core"
 
 
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
-    _save_flag("hud_style", s if s in HUD_STYLES else "face")
+    _save_flag("hud_style", s if s in HUD_STYLES else "core")
 
 
 # ── Live-session tuning ──────────────────────────────────────────────────────
@@ -432,11 +430,12 @@ def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
 
 
 def get_hud_style() -> str:
-    """Return HUD visual style ('face' or 'core'). Defaults to 'face'."""
-    return str(load_api_keys().get("hud_style", "face")).strip().lower() or "face"
+    """Return HUD visual style ('core' or 'face'). Defaults to 'core'."""
+    v = str(load_api_keys().get("hud_style", "core")).strip().lower()
+    return v if v in HUD_STYLES else "core"
 
 
 def save_hud_style(style: str) -> None:
-    """Persist the selected HUD visual style ('face' or 'core')."""
-    s = "core" if str(style).strip().lower() == "core" else "face"
-    _patch_config(hud_style=s)
+    """Persist the selected HUD visual style ('core' or 'face')."""
+    s = str(style or "").strip().lower()
+    _patch_config(hud_style=s if s in HUD_STYLES else "core")

@@ -35,6 +35,7 @@ for _stream in ("stdout", "stderr"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+import os
 import re
 import threading
 import time
@@ -83,6 +84,7 @@ from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
 )
+from core.hotkey               import ToggleHotkey
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
@@ -93,9 +95,22 @@ def get_base_dir():
         return Path(sys.executable).parent
     return Path(__file__).resolve().parent
 
+
+def _resolve_resource(*parts: str) -> Path:
+    p = BASE_DIR.joinpath(*parts)
+    if p.exists():
+        return p
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass).joinpath(*parts)
+        if mp.exists():
+            return mp
+    return p
+
+
 BASE_DIR        = get_base_dir()
 API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
-PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
+PROMPT_PATH     = _resolve_resource("core", "prompt.txt")
 LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
@@ -283,8 +298,14 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    try:
+        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+            return (json.load(f).get("gemini_api_key") or "").strip()
+    except Exception:
+        return ""
 
 
 def _load_system_prompt() -> str:
@@ -366,6 +387,22 @@ TOOL_DECLARATIONS = [
             "turn off camera, that's creepy, etc."
         ),
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
+    },
+    {
+        "name": "set_listening_mode",
+        "description": (
+            "Put JARVIS into standby or resume active listening. Call this when "
+            "the user explicitly asks to stop listening, go to standby, sleep the "
+            "microphone, resume listening, or wake the microphone. Standby stops "
+            "all microphone and phone-audio forwarding immediately."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {"type": "STRING", "description": "'standby' or 'listening'"},
+            },
+            "required": ["mode"],
+        },
     },
     {
         "name": "manage_monitor",
@@ -552,7 +589,7 @@ def _keep_context_of(exc: BaseException) -> bool:
 class JarvisLive:
     def __init__(self, ui: JarvisUI):
         self.ui             = ui
-        self._asst_name     = "JARVI    S"   # updated each session from config
+        self._asst_name     = "ULTRAVIS"   # updated each session from config
         self.session              = None
         self.audio_in_queue       = None
         self.out_queue            = None
@@ -560,6 +597,13 @@ class JarvisLive:
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
+        # This is the single, user-facing authority for microphone forwarding.
+        # It intentionally sits above mute, push-to-talk, and wake-word sleep:
+        # STANDBY must not even feed the local wake detector.
+        self._listening            = True
+        self._listen_gate          = threading.Event()
+        self._listen_gate.set()
+        self._listen_async_event: asyncio.Event | None = None
         self._pending_vision       = None    # (img_bytes, mime_type, question, angle) to inject after tool response
         self._vision_cam_active    = False   # True if camera was opened for vision → auto-close after response
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
@@ -595,6 +639,8 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_listening_toggle = self._ui_listening_toggle
+        self._listen_hotkey = ToggleHotkey(self._ui_listening_toggle)
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -624,14 +670,13 @@ class JarvisLive:
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
 
-        _base_dir = Path(__file__).resolve().parent
         _inline_names = {t["name"] for t in TOOL_DECLARATIONS}
 
         # File-backed tools: every actions/*.py with a TOOL dict, discovered the
         # same way plugins are. Reserved names = the inline tools above, so an
         # action can never shadow one.
         self._action_registry = discover_actions(
-            actions_dir=_base_dir / "actions",
+            actions_dir=_resolve_resource("actions"),
             reserved_names=_inline_names,
             logger=lambda msg: print(f"[Actions] {msg}"),
         )
@@ -639,7 +684,7 @@ class JarvisLive:
         # Plugins must not collide with either an inline tool or a discovered action.
         _core_names = _inline_names | self._action_registry.names()
         self._plugin_registry = discover_plugins(
-            plugins_dir=_base_dir / "plugins",
+            plugins_dir=_resolve_resource("plugins"),
             core_tool_names=_core_names,
             # Console gets the full boot transcript; the activity log gets only
             # what the user has to know about. Every plugin loading correctly is
@@ -674,7 +719,80 @@ class JarvisLive:
         self.ui.on_wake_manual   = self._ui_wake_manual   # () -> toggle awake/asleep
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
 
+        # Ctrl+B is global on Windows and remains a regular Qt shortcut on
+        # macOS/Linux. Start it once for the app lifetime; it is independent of
+        # Live-session reconnects and therefore keeps working in standby.
+        try:
+            scope = self._listen_hotkey.start()
+            self.ui.write_log(
+                "SYS: Listen/Standby hotkey ready — Ctrl+B"
+                + (" (global)." if scope == "global" else " (while JARVIS is focused).")
+            )
+        except Exception as e:
+            print(f"[JARVIS] Listen/Standby hotkey unavailable: {e}")
+
     # ── Wake word: state machine ─────────────────────────────────────────────
+
+    def _idle_ui_state(self) -> str:
+        """Return the one status that should be shown when not speaking."""
+        if not self._listening:
+            return "STANDBY"
+        if self.ui.muted:
+            return "MUTED"
+        if self._wake_enabled and not self._awake:
+            return "SLEEPING"
+        return "LISTENING"
+
+    def _show_idle_state(self) -> None:
+        self.ui.set_state(self._idle_ui_state())
+
+    def listening_state(self) -> bool:
+        """Thread-safe read used by UI and integrations."""
+        return self._listening
+
+    def set_listening(self, enabled: bool, reason: str = "programmatic") -> bool:
+        """Atomically enter LISTENING or STANDBY without reconnecting Live.
+
+        The callback gate prevents a racing sounddevice callback from enqueueing
+        another block; the sender repeats the check before the network call.
+        `_listen_audio` notices the same gate, closes its InputStream, and waits
+        here until listening is enabled again, releasing the OS microphone.
+        """
+        enabled = bool(enabled)
+        if enabled == self._listening:
+            return self._listening
+        self._listening = enabled
+        self._ptt_held = False
+        if enabled:
+            self._listen_gate.set()
+        else:
+            self._listen_gate.clear()
+
+        def _apply_to_loop():
+            if self._listen_async_event is not None:
+                if enabled:
+                    self._listen_async_event.set()
+                else:
+                    self._listen_async_event.clear()
+            # No audio captured before the click may cross the standby boundary.
+            if not enabled and self.out_queue is not None:
+                while True:
+                    try:
+                        self.out_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+
+        if self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(_apply_to_loop)
+        self.ui.set_listening_enabled(enabled)
+        self._show_idle_state()
+        self.ui.write_log(
+            f"SYS: {'Listening enabled' if enabled else 'Standby enabled'} — {reason}."
+        )
+        return self._listening
+
+    def _ui_listening_toggle(self) -> bool:
+        return self.set_listening(not self._listening, reason="GUI control")
 
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
@@ -703,8 +821,7 @@ class JarvisLive:
             return
         self._awake = True
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
-        if not self.ui.muted:
-            self.ui.set_state("LISTENING")
+        self._show_idle_state()
         self.ui.write_log(f"SYS: Awake — {reason}.")
 
     def sleep(self, reason: str = "timeout") -> None:
@@ -712,7 +829,7 @@ class JarvisLive:
             return
         self._awake = False
         self.set_speaking(False)
-        self.ui.set_state("SLEEPING")
+        self._show_idle_state()
         self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
 
     async def _run_sleep_watch(self) -> None:
@@ -913,10 +1030,10 @@ class JarvisLive:
             # still needs it to recognise our own voice. It is dropped when the
             # tail expires. What the guard learned about the room always stays.
             self._out_level = 0.0
-        if value:
+        if value and self._listening:
             self.ui.set_state("SPEAKING")
-        elif not self.ui.muted:
-            self.ui.set_state("LISTENING")
+        else:
+            self._show_idle_state()
 
     def set_push_to_talk(self, enabled: bool) -> str:
         """Turn hold-to-talk on or off. Returns the scope actually achieved."""
@@ -955,7 +1072,7 @@ class JarvisLive:
                 self._awake = True
                 self._last_user_speech = time.monotonic()
         try:
-            self.ui.set_state("LISTENING" if held else "SLEEPING")
+            self._show_idle_state()
         except Exception:
             pass
 
@@ -1173,8 +1290,7 @@ class JarvisLive:
             if key and value:
                 update_memory({category: {key: {"value": value}}})
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
-            if not self.ui.muted:
-                self.ui.set_state("LISTENING")
+            self._show_idle_state()
             return types.FunctionResponse(
                 id=fc.id, name=name,
                 response={"result": "ok", "silent": True}
@@ -1239,6 +1355,17 @@ class JarvisLive:
             elif name == "close_camera":
                 self.ui.stop_camera_stream()
                 result = "Camera closed."
+
+            elif name == "set_listening_mode":
+                mode = str(args.get("mode", "")).strip().lower()
+                if mode in ("standby", "off", "sleep", "mute"):
+                    self.set_listening(False, reason="voice command")
+                    result = "Standby is on. Microphone audio forwarding has stopped."
+                elif mode in ("listening", "listen", "on", "wake", "active"):
+                    self.set_listening(True, reason="voice command")
+                    result = "Listening is on."
+                else:
+                    result = "Specify mode 'standby' or 'listening'."
 
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
@@ -1319,8 +1446,7 @@ class JarvisLive:
             traceback.print_exc()
             self.speak_error(name, e)
 
-        if not self.ui.muted:
-            self.ui.set_state("LISTENING")
+        self._show_idle_state()
 
         print(f"[JARVIS] 📤 {name} → {str(result)[:80]}")
 
@@ -1342,6 +1468,10 @@ class JarvisLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
+            # A chunk may have been dequeued at the same instant the GUI entered
+            # standby. The callback gate alone cannot protect this race.
+            if not self._listening:
+                continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
             # mic / phone PCM through the new `audio` field instead. Queue items
@@ -1359,6 +1489,10 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            # Highest-priority privacy boundary. Do not inspect, meter, wake-word
+            # match, or queue the block while in standby.
+            if not self._listen_gate.is_set():
+                return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -1451,25 +1585,36 @@ class JarvisLive:
             _mic_dev  = audio_devices.resolve(_mic_name, "input")
             if _mic_dev is not None:
                 print(f"[JARVIS] 🎤 Input device: {_mic_name}")
-            try:
-                _mic_stream = _open_mic(_mic_dev)
-            except Exception as _e:
-                # A device the picker listed but the driver will not open right
-                # now — exclusive mode, a webcam already in use, a virtual mic
-                # whose source went away. Chosen hardware failing must never
-                # mean the assistant cannot hear at all.
-                if _mic_dev is None:
-                    raise
-                print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
-                self.ui.write_log(
-                    f"SYS: Microphone '{_mic_name}' unavailable — using system default."
-                )
-                _mic_stream = _open_mic(None)
+            _active_mic_dev = _mic_dev
+            while True:
+                # Standby closes the actual OS stream, not merely the network
+                # sender. Waiting here keeps the Live session and all non-audio
+                # tasks healthy while releasing the microphone indicator/device.
+                if not self._listen_gate.is_set():
+                    if self._listen_async_event is not None:
+                        await self._listen_async_event.wait()
+                    else:
+                        await asyncio.sleep(0.1)
+                    continue
 
-            with _mic_stream:
-                print("[JARVIS] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
+                try:
+                    with _open_mic(_active_mic_dev):
+                        print("[JARVIS] 🎤 Mic stream open")
+                        while self._listen_gate.is_set():
+                            await asyncio.sleep(0.1)
+                except Exception as _e:
+                    # A device can disappear while standby has released it.
+                    # Retry once with the system default, rather than killing
+                    # the Live session or leaving Listen mode unusable.
+                    if _active_mic_dev is None:
+                        raise
+                    print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
+                    self.ui.write_log(
+                        f"SYS: Microphone '{_mic_name}' unavailable — using system default."
+                    )
+                    _active_mic_dev = None
+                    continue
+                print("[JARVIS] 🎤 Mic stream paused for standby")
         except Exception as e:
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
@@ -2020,7 +2165,7 @@ class JarvisLive:
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
 
-            if not self.session or not self._awake:
+            if not self.session or not self._awake or not self._listening:
                 continue
 
             with self._speaking_lock:
@@ -2065,7 +2210,7 @@ class JarvisLive:
             self._phone_active = True   # phone is streaming — silence PC mic
             with self._speaking_lock:
                 speaking = self._is_speaking
-            if not speaking and not self.ui.muted:
+            if self._listening and not speaking and not self.ui.muted:
                 try:
                     self.out_queue.put_nowait(chunk)
                 except asyncio.QueueFull:
@@ -2113,6 +2258,9 @@ class JarvisLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
+        self._listen_async_event = asyncio.Event()
+        if self._listening:
+            self._listen_async_event.set()
 
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
@@ -2146,10 +2294,26 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
+        _missing_key_logged = False
         while True:
             try:
+                api_key = _get_api_key()
+                if not api_key:
+                    self.ui.set_state("STANDBY")
+                    if not _missing_key_logged:
+                        _missing_key_logged = True
+                        self.ui.write_log(
+                            "SYS: HUD telemetry online (STANDBY). Set GEMINI_API_KEY or config/api_keys.json for live voice uplink."
+                        )
+                    await asyncio.sleep(2.0)
+                    continue
+                _missing_key_logged = False
+
                 print("[JARVIS] Connecting...")
-                self.ui.set_state("THINKING")
+                if self._listening:
+                    self.ui.set_state("THINKING")
+                else:
+                    self._show_idle_state()
                 _resumed_with = self._resume_handle is not None
                 config = self._build_config()
 
@@ -2157,7 +2321,7 @@ class JarvisLive:
                 # v1alpha carries proactive audio; if it gets rejected we fall
                 # back to v1beta.
                 client = genai.Client(
-                    api_key=_get_api_key(),
+                    api_key=api_key,
                     http_options={"api_version": "v1alpha" if self._enhanced_live else "v1beta"}
                 )
 
@@ -2190,11 +2354,11 @@ class JarvisLive:
                     if self._wake_enabled:
                         self._ensure_wake_detector()
                         self._awake = False
-                        self.ui.set_state("SLEEPING")
+                        self._show_idle_state()
                         self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
                     else:
                         self._awake = True
-                        self.ui.set_state("LISTENING")
+                        self._show_idle_state()
                         self.ui.write_log("SYS: JARVIS online.")
 
                     if self._dashboard:
@@ -2297,18 +2461,15 @@ class JarvisLive:
                     )
                     continue
 
-                # Invalid or restricted API key — stop hammering the API, prompt re-configuration
+                # Invalid or restricted API key — stay in live HUD STANDBY without blocking setup forms
                 if "API key not valid" in err_str or "1007" in err_str or "1008" in err_str or "referer" in err_str.lower():
                     if "referer" in err_str.lower() or "1008" in err_str:
-                        self.ui.write_log("ERR: API key is restricted by website/referer. In Google Cloud Console, set 'Application restrictions' to 'None' for this key.")
+                        self.ui.write_log("ERR: API key is restricted by website/referer. Set Application restrictions to None.")
                     else:
-                        self.ui.write_log("ERR: API key invalid — please re-enter your key.")
-                    self.ui.set_state("SLEEPING")
-                    self.ui.prompt_reconfig()
-                    while not self.ui._win._ready:
-                        await asyncio.sleep(1)
-                    print("[JARVIS] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                        self.ui.write_log("ERR: API key invalid — update config/api_keys.json or GEMINI_API_KEY.")
+                    self.ui.set_state("STANDBY")
+                    self._conn_backoff = 15
+                    await asyncio.sleep(15)
                     continue
 
                 # Network / timeout errors — log clearly and back off
@@ -2332,7 +2493,7 @@ class JarvisLive:
                     asyncio.create_task(self._save_session_summary())
 
             self.set_speaking(False)
-            self.ui.set_state("SLEEPING")
+            self._show_idle_state()
 
             if self._dashboard:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})

@@ -89,21 +89,63 @@ def _get_cpu_temp() -> float:
         for name in ["coretemp", "k10temp", "cpu_thermal", "acpitz",
                      "cpu-thermal", "zenpower", "it8688"]:
             if name in temps and temps[name]:
-                return temps[name][0].current
+                val = float(temps[name][0].current)
+                if 5.0 <= val <= 125.0:
+                    return val
         for entries in temps.values():
             if entries:
-                return entries[0].current
+                val = float(entries[0].current)
+                if 5.0 <= val <= 125.0:
+                    return val
     except Exception:
         pass
 
-    # Windows: wmi module (pure Python COM, zero subprocess)
+    # Windows: WMI (with thread-safe COM init) + NVML fallback
     if _OS == "Windows":
+        try:
+            import pythoncom  # type: ignore
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
         try:
             import wmi  # type: ignore
             w = wmi.WMI(namespace="root/wmi")
             tz = w.MSAcpi_ThermalZoneTemperature()
-            if tz:
-                return (tz[0].CurrentTemperature / 10.0) - 273.15
+            vals = [(float(r.CurrentTemperature) / 10.0) - 273.15 for r in (tz or ()) if getattr(r, "CurrentTemperature", None)]
+            plausible = [v for v in vals if 20.0 < v <= 125.0]
+            if plausible:
+                return max(plausible)
+        except Exception:
+            pass
+
+        try:
+            import pynvml  # type: ignore
+            pynvml.nvmlInit()
+            h = pynvml.nvmlDeviceGetHandleByIndex(0)
+            v = float(pynvml.nvmlDeviceGetTemperature(h, 0))
+            if 5.0 <= v <= 125.0:
+                return v
+        except Exception:
+            pass
+
+        try:
+            import wmi  # type: ignore
+            c = wmi.WMI(namespace="root/cimv2")
+            rows = c.Win32_PerfFormattedData_Counters_ThermalZoneInformation()
+            vals = []
+            for r in (rows or ()):
+                hp = getattr(r, "HighPrecisionTemperature", None)
+                tp = getattr(r, "Temperature", None)
+                if hp and float(hp) > 2000:
+                    val = (float(hp) / 10.0) - 273.15
+                elif tp and float(tp) > 200:
+                    val = float(tp) - 273.15
+                else:
+                    continue
+                if 20.0 < val <= 125.0:
+                    vals.append(val)
+            if vals:
+                return max(vals)
         except Exception:
             pass
 

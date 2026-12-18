@@ -27,11 +27,29 @@ Coordinate system after normalisation (head-local, right-handed):
 from __future__ import annotations
 
 import collections
+import sys
 from pathlib import Path
 
 import numpy as np
 
-_OBJ = Path(__file__).resolve().parent / "face_model.obj"
+
+def _resolve_face_obj() -> Path:
+    p = Path(__file__).resolve().parent / "face_model.obj"
+    if p.exists():
+        return p
+    if getattr(sys, "frozen", False):
+        exe_p = Path(sys.executable).parent / "core" / "face_model.obj"
+        if exe_p.exists():
+            return exe_p
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            mp = Path(meipass) / "core" / "face_model.obj"
+            if mp.exists():
+                return mp
+    return p
+
+
+_OBJ = _resolve_face_obj()
 
 # Cranium shape, in the model's own units (chin ≈ -9.4, forehead ≈ +8.3).
 # Tuned so that brow→crown is ~0.36 of the head's height, which is the real

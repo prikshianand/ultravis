@@ -1,0 +1,229 @@
+name: ULTRAVIS Windows Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version override (e.g. 1.0.0); defaults to tag or 0.1.0-dev.<run_number>"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  PYTHONIOENCODING: utf-8
+  ULTRAVIS_RELEASE_SOURCE: ${{ github.repository }}
+
+jobs:
+  build-windows-installer:
+    name: Build & Package ULTRAVIS (Installer + Portable ZIP)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Resolve release version & provenance environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "packaging/logs" | Out-Null
+
+          $rawVer = "${{ inputs.version }}".Trim()
+          if (-not $rawVer) {
+            if ("${{ github.ref }}" -like "refs/tags/v*") {
+              $rawVer = "${{ github.ref_name }}".TrimStart("v", "V")
+            } else {
+              $rawVer = "0.1.0-dev.${{ github.run_number }}"
+            }
+          } else {
+            $rawVer = $rawVer.TrimStart("v", "V")
+          }
+
+          "ULTRAVIS_VERSION=$rawVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved ULTRAVIS_VERSION=$rawVer"
+          Write-Host "ULTRAVIS_RELEASE_SOURCE=$($env:ULTRAVIS_RELEASE_SOURCE)"
+
+      - name: Install dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip 2>&1 | Tee-Object -FilePath "packaging/logs/pip-install.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirements.txt pyinstaller 2>&1 | Tee-Object -FilePath "packaging/logs/pip-install.log" -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify required assets & run component tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python packaging/verify_assets.py 2>&1 | Tee-Object -FilePath "packaging/logs/verify-assets.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_mark_liv.py 2>&1 | Tee-Object -FilePath "packaging/logs/test-suite.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate build-meta.json provenance artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python packaging/build_meta.py `
+            --version "$($env:ULTRAVIS_VERSION)" `
+            --sha "${{ github.sha }}" `
+            --run-id "${{ github.run_id }}" `
+            --release-source "$($env:ULTRAVIS_RELEASE_SOURCE)" `
+            --ref-name "${{ github.ref_name }}" `
+            --output "build-meta.json" `
+            --strict 2>&1 | Tee-Object -FilePath "packaging/logs/build-meta.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build ULTRAVIS executable with PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pyinstaller --noconfirm --clean packaging/ultravis.spec 2>&1 | Tee-Object -FilePath "packaging/logs/pyinstaller.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/stage_dist.py 2>&1 | Tee-Object -FilePath "packaging/logs/stage-dist.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test frozen ULTRAVIS HUD launch (direct live dashboard)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Resolve-Path "dist/ULTRAVIS/ULTRAVIS.exe"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $proc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+          if ($proc.HasExited) {
+            Write-Error "ULTRAVIS.exe exited prematurely with code $($proc.ExitCode)"
+            exit 1
+          }
+          Stop-Process -Id $proc.Id -Force
+          Write-Host "Frozen HUD direct-launch smoke test passed."
+
+      - name: Package Portable ZIP & Windows Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:ULTRAVIS_VERSION
+          New-Item -ItemType Directory -Force -Path "dist/installer" | Out-Null
+
+          # 1. Portable standalone ZIP (extract anywhere on any Windows x64 PC)
+          $portableZip = "dist/installer/ULTRAVIS-Portable-$ver-win64.zip"
+          Compress-Archive -Path "dist/ULTRAVIS/*" -DestinationPath $portableZip -CompressionLevel Optimal -Force
+          if (-not (Test-Path $portableZip)) {
+            Write-Error "Expected portable archive not produced: $portableZip"
+            exit 1
+          }
+
+          # 2. Inno Setup installer (.exe)
+          $isccCandidates = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $iscc = $isccCandidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress 2>&1 | Tee-Object -FilePath "packaging/logs/innosetup-install.log"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            Write-Error "ISCC.exe not found after installation."
+            exit 1
+          }
+
+          & $iscc "packaging\ultravis.iss" 2>&1 | Tee-Object -FilePath "packaging/logs/inno-build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupExe = "dist/installer/ULTRAVIS-Setup-$ver.exe"
+          if (-not (Test-Path $setupExe)) {
+            Write-Error "Expected installer not produced: $setupExe"
+            exit 1
+          }
+
+      - name: Generate SHA-256 checksums & finalize release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:ULTRAVIS_VERSION
+          $targets = @(
+            "ULTRAVIS-Setup-$ver.exe",
+            "ULTRAVIS-Portable-$ver-win64.zip"
+          )
+          foreach ($fileName in $targets) {
+            $filePath = "dist/installer/$fileName"
+            $shaPath = "$filePath.sha256"
+            $hash = (Get-FileHash -Path $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$fileName`n" | Out-File -FilePath $shaPath -Encoding ascii -NoNewline
+            Write-Host "SHA-256 ($fileName): $hash"
+          }
+
+          Copy-Item -Path "build-meta.json" -Destination "dist/installer/build-meta.json" -Force
+
+      - name: Upload Windows Setup Installer artifact (separate)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ULTRAVIS-Setup-${{ env.ULTRAVIS_VERSION }}-win64
+          path: |
+            dist/installer/ULTRAVIS-Setup-*.exe
+            dist/installer/ULTRAVIS-Setup-*.exe.sha256
+            dist/installer/build-meta.json
+          if-no-files-found: error
+
+      - name: Upload Portable ZIP artifact (separate)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ULTRAVIS-Portable-${{ env.ULTRAVIS_VERSION }}-win64
+          path: |
+            dist/installer/ULTRAVIS-Portable-*-win64.zip
+            dist/installer/ULTRAVIS-Portable-*-win64.zip.sha256
+            dist/installer/build-meta.json
+          if-no-files-found: error
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultravis-build-logs-${{ github.run_id }}
+          path: |
+            packaging/logs/
+            build/**/warn-*.txt
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release (Setup + Portable as separate assets)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.ULTRAVIS_VERSION) }}
+          target_commitish: ${{ github.sha }}
+          name: ULTRAVIS v${{ env.ULTRAVIS_VERSION }}
+          prerelease: ${{ inputs.prerelease == true }}
+          generate_release_notes: true
+          files: |
+            dist/installer/ULTRAVIS-Setup-${{ env.ULTRAVIS_VERSION }}.exe
+            dist/installer/ULTRAVIS-Setup-${{ env.ULTRAVIS_VERSION }}.exe.sha256
+            dist/installer/ULTRAVIS-Portable-${{ env.ULTRAVIS_VERSION }}-win64.zip
+            dist/installer/ULTRAVIS-Portable-${{ env.ULTRAVIS_VERSION }}-win64.zip.sha256
+            dist/installer/build-meta.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

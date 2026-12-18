@@ -43,13 +43,13 @@ DEFAULT_CHORD = ("ctrl", "space")
 # Windows virtual-key codes for the names we accept.
 _VK = {
     "ctrl": 0x11, "shift": 0x10, "alt": 0x12,
-    "space": 0x20, "f8": 0x77, "f9": 0x78, "f10": 0x79,
+    "space": 0x20, "b": 0x42, "f8": 0x77, "f9": 0x78, "f10": 0x79,
     "capslock": 0x14, "insert": 0x2D,
 }
 
 # Qt key sequence text for the same chord, used by the windowed fallback.
 _QT_NAME = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "space": "Space",
-            "f8": "F8", "f9": "F9", "f10": "F10",
+            "b": "B", "f8": "F8", "f9": "F9", "f10": "F10",
             "capslock": "CapsLock", "insert": "Ins"}
 
 _POLL_HZ = 30.0
@@ -170,4 +170,75 @@ class PushToTalk:
             self._stop.wait(period)
 
         self._set_held(False)
+        self._scope = "window"
+
+
+class ToggleHotkey:
+    """Calls a callback once for each press of a chord.
+
+    On Windows this is global through the same lightweight GetAsyncKeyState
+    polling used by PushToTalk, so it works while JARVIS is minimized or another
+    application has focus. Other platforms intentionally fall back to their Qt
+    shortcut instead of installing an invasive global keyboard hook.
+    """
+
+    def __init__(self, on_press: Callable[[], None], chord=("ctrl", "b")):
+        self._on_press = on_press
+        self._chord = tuple(chord)
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._scope = "window"
+
+    @property
+    def scope(self) -> str:
+        return self._scope
+
+    @property
+    def label(self) -> str:
+        return chord_label(self._chord)
+
+    def start(self) -> str:
+        self.stop()
+        self._stop.clear()
+        if _OS == "Windows" and self._can_poll():
+            self._scope = "global"
+            self._thread = threading.Thread(
+                target=self._poll_loop, name="listen-standby-hotkey", daemon=True)
+            self._thread.start()
+        else:
+            self._scope = "window"
+        return self._scope
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+
+    def _can_poll(self) -> bool:
+        try:
+            import ctypes
+            ctypes.windll.user32.GetAsyncKeyState  # noqa: B018 — presence check
+            return all(key in _VK for key in self._chord)
+        except Exception:
+            return False
+
+    def _poll_loop(self) -> None:
+        import ctypes
+        user32 = ctypes.windll.user32
+        codes = [_VK[key] for key in self._chord]
+        was_down = False
+        period = 1.0 / _POLL_HZ
+        while not self._stop.is_set():
+            try:
+                down = all(user32.GetAsyncKeyState(code) & 0x8000 for code in codes)
+            except Exception:
+                break
+            if down and not was_down:
+                try:
+                    self._on_press()
+                except Exception:
+                    pass
+            was_down = down
+            self._stop.wait(period)
         self._scope = "window"

@@ -47,3 +47,9 @@ desktop.ini
 logs/
 downloads/
 screenshots/
+build-meta.json
+packaging/logs/
+
+# ── Android Gradle cache / local distribution (auto-fetched by gradlew) ──────
+android-app/.gradle/
+android-app/gradle-8.4/

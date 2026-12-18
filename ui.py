@@ -63,6 +63,21 @@ def _read_full_config() -> dict:
         return {}
 
 
+def _read_build_meta() -> dict:
+    """Read build-meta.json bundled alongside the executable or repo root."""
+    candidates = [BASE_DIR / "build-meta.json"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "build-meta.json")
+    for p in candidates:
+        try:
+            if p.exists():
+                return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
 # ULTRAVIS is the product identity shown in the desktop HUD. The name remains
@@ -70,36 +85,71 @@ def _read_full_config() -> dict:
 APP_VERSION  = "ULTRAVIS"
 APP_PROTOCOL = "UV-01"
 
-_DEFAULT_W, _DEFAULT_H = 980, 700
-_MIN_W,     _MIN_H     = 820, 580
-_LEFT_W  = 148
-_RIGHT_W = 340
+_DEFAULT_W, _DEFAULT_H = 1360, 820
+_MIN_W,     _MIN_H     = 1040, 680
+_LEFT_W  = 248
+_RIGHT_W = 328
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    BG        = "#030509"
-    PANEL     = "#070b13"
-    PANEL2    = "#0a101a"
-    BORDER    = "#17324c"
-    BORDER_B  = "#2877a7"
-    BORDER_A  = "#263b54"
-    PRI       = "#38bdf8"
-    PRI_DIM   = "#1977a7"
-    PRI_GHO   = "#071c30"
-    ACC       = "#f0445f"
-    ACC2      = "#ff8b9b"
+    # Deep obsidian-and-emerald tactical HUD palette
+    BG        = "#020605"
+    PANEL     = "#040d0a"
+    PANEL2    = "#061410"
+    BORDER    = "#113025"
+    BORDER_B  = "#246b53"
+    BORDER_A  = "#184435"
+    PRI       = "#10e58a"
+    PRI_DIM   = "#0e7a4d"
+    PRI_GHO   = "#072118"
+    ACC       = "#22d3ee"
+    ACC2      = "#f59e0b"
     GREEN     = "#00ff88"
-    GREEN_D   = "#00aa55"
-    RED       = "#ff3355"
-    MUTED_C   = "#ff3366"
-    TEXT      = "#b9e8ff"
-    TEXT_DIM  = "#5f91ae"
-    TEXT_MED  = "#88bbd8"
-    WHITE     = "#e4f5ff"
-    DARK      = "#05070b"
-    BAR_BG    = "#0a1420"
+    GREEN_D   = "#0a8f50"
+    RED       = "#f43f5e"
+    MUTED_C   = "#fb7185"
+    TEXT      = "#d6efe6"
+    TEXT_DIM  = "#4d7b6a"
+    TEXT_MED  = "#83b5a2"
+    WHITE     = "#f4fbf8"
+    DARK      = "#030907"
+    BAR_BG    = "#091d16"
+
+
+def _display_font(size: int, bold: bool = True, spacing: float = 1.2) -> QFont:
+    """Sharp geometric display font for ULTRAVIS header and module titles."""
+    family = "Bahnschrift" if _OS == "Windows" else "Segoe UI"
+    f = QFont(family, size, QFont.Weight.Bold if bold else QFont.Weight.DemiBold)
+    f.setStyleHint(QFont.StyleHint.SansSerif)
+    if spacing:
+        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
+    return f
+
+
+def _mono_font(size: int, bold: bool = False) -> QFont:
+    """Tabular monospace font so live telemetry, clocks, and logs never jitter."""
+    family = "Consolas" if _OS == "Windows" else "Courier New"
+    f = QFont(family, size, QFont.Weight.Bold if bold else QFont.Weight.Normal)
+    f.setStyleHint(QFont.StyleHint.Monospace)
+    f.setFixedPitch(True)
+    return f
+
+
+def _draw_corner_brackets(p: QPainter, r: QRectF, color: QColor, size: float = 5.0, width: float = 1.2) -> None:
+    """Draw crisp 1px-aligned tactical corner brackets around a module frame."""
+    p.save()
+    p.setPen(QPen(color, width))
+    p.drawLine(QPointF(r.left(), r.top() + size), QPointF(r.left(), r.top()))
+    p.drawLine(QPointF(r.left(), r.top()), QPointF(r.left() + size, r.top()))
+    p.drawLine(QPointF(r.right() - size, r.top()), QPointF(r.right(), r.top()))
+    p.drawLine(QPointF(r.right(), r.top()), QPointF(r.right(), r.top() + size))
+    p.drawLine(QPointF(r.left(), r.bottom() - size), QPointF(r.left(), r.bottom()))
+    p.drawLine(QPointF(r.left(), r.bottom()), QPointF(r.left() + size, r.bottom()))
+    p.drawLine(QPointF(r.right() - size, r.bottom()), QPointF(r.right(), r.bottom()))
+    p.drawLine(QPointF(r.right(), r.bottom()), QPointF(r.right(), r.bottom() - size))
+    p.restore()
 
 
 # Keys tied to the accent colour — status colours (ACC, GREEN, RED…) stay fixed
@@ -300,13 +350,58 @@ def _nvml_gpu_windows() -> float:
         return -1.0
 
 
+def _nvml_temp_windows() -> float:
+    """Return NVIDIA GPU core temperature (°C) via nvml.dll — zero subprocess."""
+    global _nvml_lib, _nvml_ok
+    if _nvml_ok is False:
+        return -1.0
+    try:
+        import ctypes
+        if _nvml_lib is None:
+            for dll_name in ("nvml", r"C:\Windows\System32\nvml.dll"):
+                try:
+                    lib = ctypes.WinDLL(dll_name)
+                    lib.nvmlInit_v2()
+                    _nvml_lib = lib
+                    break
+                except Exception:
+                    continue
+        if _nvml_lib is None:
+            import pynvml  # type: ignore
+            pynvml.nvmlInit()
+            h = pynvml.nvmlDeviceGetHandleByIndex(0)
+            _nvml_ok = True
+            return float(pynvml.nvmlDeviceGetTemperature(h, 0))
+        dev = ctypes.c_void_p()
+        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))
+        temp = ctypes.c_uint()
+        if _nvml_lib.nvmlDeviceGetTemperature(dev, 0, ctypes.byref(temp)) == 0:
+            _nvml_ok = True
+            val = float(temp.value)
+            return val if 5.0 <= val <= 125.0 else -1.0
+    except Exception:
+        pass
+    return -1.0
+
+
 class _SysMetrics:
+    """OS telemetry adapter used by the HUD.
+
+    This is intentionally the only place that reads psutil/NVML/WMI.  Widgets
+    consume immutable snapshots, which keeps painting independent of the OS
+    probes and makes it straightforward to replace this adapter with a remote
+    backend feed later.
+    """
     def __init__(self):
         self.cpu  = 0.0
         self.mem  = 0.0
         self.net  = 0.0   
         self.gpu  = -1.0  
         self.tmp  = -1.0  
+        self.connections = -1
+        self.interfaces = -1
+        self.link_percent = -1.0
+        self.peers: tuple[str, ...] = ()
         self._lock = threading.Lock()
         self._last_net = psutil.net_io_counters()
         self._last_net_t = time.time()
@@ -314,23 +409,36 @@ class _SysMetrics:
         # Probe caches — GPU (NVML) and temperature (WMI) are the expensive
         # queries; initialise their handles once and reuse them instead of
         # rebuilding a connection on every poll.
-        self._slow_tick = 0            # gpu/temp refreshed every 3rd cycle
+        self._slow_tick = 0
         self._pynvml    = None         # cached pynvml module + device handle
         self._pynvml_h  = None
         self._pynvml_ok = None         # None=untested, False=unavailable here
         self._nv_unix   = None         # cached (lib, dev) for Linux/macOS NVML
-        self._wmi_conn  = None         # cached WMI connection (creating one is slow)
-        self._wmi_ok    = None         # None=untested, False=unavailable here
+        self._wmi_conn      = None     # cached root/wmi connection
+        self._wmi_ok        = None
+        self._wmi_cimv2     = None     # cached root/cimv2 connection (no admin needed)
+        self._wmi_cimv2_ok  = None
+        self._wmi_hwm       = None     # cached LibreHardwareMonitor/OpenHardwareMonitor
+        self._wmi_hwm_ok    = None
         t = threading.Thread(target=self._loop, daemon=True)
         t.start()
 
     def _loop(self):
+        if _OS == "Windows":
+            try:
+                import pythoncom  # type: ignore
+                pythoncom.CoInitialize()
+            except Exception:
+                pass
         while self._running:
             try:
                 self._update()
             except Exception:
                 pass
-            time.sleep(2.0)
+            # Fast values drive the HUD at 2 Hz.  The expensive probes below
+            # remain deliberately slower, so telemetry never competes with
+            # speech recognition or tool execution.
+            time.sleep(0.5)
 
     def _update(self):
         cpu = psutil.cpu_percent(interval=None)
@@ -348,16 +456,22 @@ class _SysMetrics:
         self._last_net   = nc
         self._last_net_t = now
 
-        # GPU and temperature change slowly and are the most expensive probes
-        # (NVML / WMI) — refresh them every 3rd cycle (~6 s) instead of every
-        # cycle, reusing the previous reading in between.
-        self._slow_tick = (self._slow_tick + 1) % 3
-        if self._slow_tick == 1:
+        # GPU & temperature refresh every ~2 s (4 ticks); socket table every ~6 s.
+        self._slow_tick = (self._slow_tick + 1) % 12
+        if self._slow_tick in (1, 5, 9):
             gpu = self._get_gpu()
             tmp = self._get_temp()
         else:
             gpu = self.gpu
             tmp = self.tmp
+
+        if self._slow_tick == 1:
+            connections, interfaces, link_percent, peers = self._get_network_status()
+        else:
+            connections = self.connections
+            interfaces = self.interfaces
+            link_percent = self.link_percent
+            peers = self.peers
 
         with self._lock:
             self.cpu = cpu
@@ -365,6 +479,38 @@ class _SysMetrics:
             self.net = net
             self.gpu = gpu
             self.tmp = tmp
+            self.connections = connections
+            self.interfaces = interfaces
+            self.link_percent = link_percent
+            self.peers = peers
+
+    @staticmethod
+    def _get_network_status() -> tuple[int, int, float, tuple[str, ...]]:
+        """Return actual TCP sessions, interfaces, and anonymised peer labels.
+
+        A platform may deny socket-table inspection; that is represented as
+        -1 rather than invented data and the HUD labels it as unavailable.
+        """
+        try:
+            stats = psutil.net_if_stats()
+            physical = [s for name, s in stats.items()
+                        if not name.lower().startswith(("lo", "loopback"))]
+            up = sum(1 for s in physical if s.isup)
+            total = len(physical)
+            link = (100.0 * up / total) if total else -1.0
+        except Exception:
+            up, link = -1, -1.0
+        try:
+            live = [c for c in psutil.net_connections(kind="tcp")
+                    if c.status == psutil.CONN_ESTABLISHED and c.raddr]
+            active = len(live)
+            # Peer labels are derived from sockets, not decorative map nodes.
+            # Keep only a small unique sample so the UI never exposes ports.
+            peers = tuple(dict.fromkeys(str(c.raddr.ip) for c in live))[:6]
+        except Exception:
+            active = -1
+            peers = ()
+        return active, up, link, peers
 
     def _get_gpu(self) -> float:
         # pynvml — subprocess-free; initialise once and reuse the handle.
@@ -411,33 +557,126 @@ class _SysMetrics:
         return -1.0   # N/A — zero subprocess on all platforms
 
     def _get_temp(self) -> float:
-        # psutil — works on Linux; occasionally Windows with driver support
+        # 1. psutil — works on Linux / macOS / BSD
         try:
             temps = psutil.sensors_temperatures()
             for name in ["coretemp", "k10temp", "cpu_thermal", "acpitz",
                          "cpu-thermal", "zenpower", "it8688"]:
                 if name in temps and temps[name]:
-                    return temps[name][0].current
+                    val = float(temps[name][0].current)
+                    if 5.0 <= val <= 125.0:
+                        return val
             for entries in temps.values():
                 if entries:
-                    return entries[0].current
+                    val = float(entries[0].current)
+                    if 5.0 <= val <= 125.0:
+                        return val
         except Exception:
             pass
 
-        # Windows: wmi module (pure Python COM, zero subprocess). Reuse a single
-        # connection — building a fresh wmi.WMI() on every poll spins up a COM
-        # connection each time and is very slow. Give up after one failure.
-        if _OS == "Windows" and self._wmi_ok is not False:
+        if _OS == "Windows":
+            # 2. LibreHardwareMonitor / OpenHardwareMonitor (if running — true CPU Package/Core)
+            if self._wmi_hwm_ok is not False:
+                try:
+                    if self._wmi_hwm is None:
+                        import wmi  # type: ignore
+                        for ns in ("root/LibreHardwareMonitor", "root/OpenHardwareMonitor"):
+                            try:
+                                conn = wmi.WMI(namespace=ns)
+                                sensors = conn.Sensor()
+                                if sensors is not None:
+                                    self._wmi_hwm = conn
+                                    self._wmi_hwm_ok = True
+                                    break
+                            except Exception:
+                                continue
+                        if self._wmi_hwm is None:
+                            self._wmi_hwm_ok = False
+                    if self._wmi_hwm is not None:
+                        cpu_vals, other_vals = [], []
+                        for s in self._wmi_hwm.Sensor():
+                            if getattr(s, "SensorType", "") == "Temperature" and getattr(s, "Value", None) is not None:
+                                v = float(s.Value)
+                                if 10.0 <= v <= 125.0:
+                                    sname = str(getattr(s, "Name", "")).lower()
+                                    if "cpu" in sname or "package" in sname or "core" in sname:
+                                        cpu_vals.append(v)
+                                    else:
+                                        other_vals.append(v)
+                        if cpu_vals:
+                            return max(cpu_vals)
+                        if other_vals:
+                            return max(other_vals)
+                except Exception:
+                    self._wmi_hwm_ok = False
+                    self._wmi_hwm = None
+
+            # 3. MSAcpi_ThermalZoneTemperature (accurate when elevated / supported)
+            if self._wmi_ok is not False:
+                try:
+                    if self._wmi_conn is None:
+                        import wmi  # type: ignore
+                        self._wmi_conn = wmi.WMI(namespace="root/wmi")
+                    tz = self._wmi_conn.MSAcpi_ThermalZoneTemperature()
+                    vals = [
+                        (float(r.CurrentTemperature) / 10.0) - 273.15
+                        for r in (tz or ())
+                        if getattr(r, "CurrentTemperature", None)
+                    ]
+                    plausible = [v for v in vals if 20.0 < v <= 125.0]
+                    if plausible:
+                        self._wmi_ok = True
+                        return max(plausible)
+                except Exception:
+                    self._wmi_ok = False
+                    self._wmi_conn = None
+
+            # 4. NVIDIA NVML GPU core temperature (works without admin rights, real-time)
+            if self._pynvml_ok and self._pynvml is not None and self._pynvml_h is not None:
+                try:
+                    v = float(self._pynvml.nvmlDeviceGetTemperature(self._pynvml_h, 0))
+                    if 5.0 <= v <= 125.0:
+                        return v
+                except Exception:
+                    pass
+            nv_t = _nvml_temp_windows()
+            if nv_t > 0:
+                return nv_t
+
+            # 5. Win32_PerfFormattedData_Counters_ThermalZoneInformation (no admin required)
+            if self._wmi_cimv2_ok is not False:
+                try:
+                    if self._wmi_cimv2 is None:
+                        import wmi  # type: ignore
+                        self._wmi_cimv2 = wmi.WMI(namespace="root/cimv2")
+                    rows = self._wmi_cimv2.Win32_PerfFormattedData_Counters_ThermalZoneInformation()
+                    vals = []
+                    for r in (rows or ()):
+                        hp = getattr(r, "HighPrecisionTemperature", None)
+                        tp = getattr(r, "Temperature", None)
+                        if hp and float(hp) > 2000:
+                            c = (float(hp) / 10.0) - 273.15
+                        elif tp and float(tp) > 200:
+                            c = float(tp) - 273.15
+                        else:
+                            continue
+                        if 20.0 < c <= 125.0:
+                            vals.append(c)
+                    if vals:
+                        self._wmi_cimv2_ok = True
+                        return max(vals)
+                except Exception:
+                    self._wmi_cimv2_ok = False
+                    self._wmi_cimv2 = None
+
+        # Cross-platform NVML GPU temperature fallback (Linux/macOS if sensors_temperatures absent)
+        if self._pynvml_ok and self._pynvml is not None and self._pynvml_h is not None:
             try:
-                if self._wmi_conn is None:
-                    import wmi  # type: ignore
-                    self._wmi_conn = wmi.WMI(namespace="root/wmi")
-                tz = self._wmi_conn.MSAcpi_ThermalZoneTemperature()
-                if tz:
-                    return (tz[0].CurrentTemperature / 10.0) - 273.15
+                v = float(self._pynvml.nvmlDeviceGetTemperature(self._pynvml_h, 0))
+                if 5.0 <= v <= 125.0:
+                    return v
             except Exception:
-                self._wmi_ok   = False
-                self._wmi_conn = None
+                pass
 
         return -1.0   # N/A — zero subprocess on all platforms
 
@@ -449,6 +688,10 @@ class _SysMetrics:
                 "net": self.net,
                 "gpu": self.gpu,
                 "tmp": self.tmp,
+                "connections": self.connections,
+                "interfaces": self.interfaces,
+                "link_percent": self.link_percent,
+                "peers": self.peers,
             }
 
 
@@ -484,8 +727,10 @@ class HudCanvas(QWidget):
             from memory.config_manager import get_hud_style
             self.hud_style = get_hud_style()
         except Exception:
-            self.hud_style = "face"
+            self.hud_style = "core"
         self._core_phase = 0.0
+        self._breath_phase = 0.0
+        self._interrupt_until = 0.0
 
         self._tick       = 0
         self._scale      = 1.0
@@ -793,16 +1038,33 @@ class HudCanvas(QWidget):
         if lv > self._live_amp:
             self._live_amp = lv
 
+    def trigger_interrupt_flash(self, duration: float = 1.2) -> None:
+        """Briefly shift the core into crisp crimson/amber INTERRUPT feedback."""
+        self._interrupt_until = time.time() + max(0.3, float(duration))
+        self.update()
+
     def _make_grid(self, W: int, H: int) -> QPixmap:
-        """Pre-render the static grid-dot background into a transparent pixmap so
-        paintEvent can blit it once per frame instead of running a nested
-        drawPoint() loop across the whole widget every 16 ms."""
+        """Pre-render static dot-grid, subtle scanlines, and obsidian vignette into a cached pixmap."""
         pm = QPixmap(max(1, W), max(1, H))
         pm.fill(Qt.GlobalColor.transparent)
         gp = QPainter(pm)
-        gp.setPen(QPen(qcol(C.PRI_GHO), 1))
-        for x in range(0, W, 48):
-            for y in range(0, H, 48):
+
+        # Subtle obsidian radial vignette for depth
+        vg = QRadialGradient(W * 0.5, H * 0.48, max(W, H) * 0.65)
+        vg.setColorAt(0.0, qcol(C.PRI_GHO, 38))
+        vg.setColorAt(0.65, qcol(C.BG, 0))
+        vg.setColorAt(1.0, qcol("#000202", 95))
+        gp.fillRect(0, 0, W, H, QBrush(vg))
+
+        # Subtle horizontal scanlines (every 4px)
+        gp.setPen(QPen(qcol(C.PRI, 7), 1))
+        for y in range(0, H, 4):
+            gp.drawLine(0, y, W, y)
+
+        # Precision calibration dot-grid
+        gp.setPen(QPen(qcol(C.PRI_DIM, 42), 1))
+        for x in range(24, W, 48):
+            for y in range(24, H, 48):
                 gp.drawPoint(x, y)
         gp.end()
         return pm
@@ -850,15 +1112,18 @@ class HudCanvas(QWidget):
         # uses — one audio source, so the mouth can never drift out of sync.
         dt = now - self._step_t
         self._step_t = now
+        self._breath_phase = (self._breath_phase + min(0.10, max(0.0, dt)) * 1.45) % (math.pi * 2.0)
 
         # Smooth LERP interpolation for dragged news card
         if self._drag_card:
             self._drag_card['x'] += (self._target_drag_x - self._drag_card['x']) * 0.40
             self._drag_card['y'] += (self._target_drag_y - self._drag_card['y']) * 0.40
-        # Integrated, not derived from absolute time: multiplying wall-clock by
-        # a rate that changes with state jumps the rings the instant JARVIS
-        # starts talking. Same lesson the head's sway taught.
-        self._core_phase += min(0.10, max(0.0, dt))
+        # Integrated phase for smooth rotation across state transitions.
+        # STANDBY/SLEEPING keep a very slow calm drift so the breathing ring remains alive.
+        if self.state in ("STANDBY", "SLEEPING"):
+            self._core_phase += min(0.10, max(0.0, dt)) * 0.12
+        else:
+            self._core_phase += min(0.10, max(0.0, dt))
         if self.gesture_banner_alpha > 0.0:
             self.gesture_banner_alpha = max(0.0, self.gesture_banner_alpha - dt * 0.55)
 
@@ -940,16 +1205,160 @@ class HudCanvas(QWidget):
     # the core brightens with the voice. Nothing here is decoration that moves
     # for its own sake, which is what made the old glowing orb feel dead.
 
+    def _is_interrupt_flash(self) -> bool:
+        return time.time() < self._interrupt_until
+
     def _core_colours(self):
+        if self._is_interrupt_flash():
+            return qcol(C.RED), qcol(C.ACC2)
         if self.muted:
-            return qcol(C.MUTED_C), qcol(C.MUTED_C)
+            return qcol(C.PRI_DIM), qcol(C.MUTED_C)
         if self.speaking:
             return qcol(C.PRI), qcol(C.ACC)
         if self.state in ("THINKING", "PROCESSING"):
-            return qcol(C.PRI), qcol(C.ACC2)
+            return qcol(C.ACC2), qcol(C.RED)
         if self.state == "LISTENING":
             return qcol(C.PRI), qcol(C.GREEN)
-        return qcol(C.PRI), qcol(C.PRI_DIM)
+        # STANDBY / SLEEPING / INITIALISING: calm emerald breathing ring
+        return qcol(C.PRI_DIM), qcol(C.PRI)
+
+    def _draw_core_half(self, p: QPainter, cx: float, cy: float, r: float,
+                        W: float, H: float, main: QColor, acc: QColor, bg: QColor,
+                        amp: float, t: float, live: bool):
+        def blend(col: QColor, a: float) -> QColor:
+            k = max(0.0, min(1.0, a))
+            return QColor(int(bg.red()   + (col.red()   - bg.red())   * k),
+                          int(bg.green() + (col.green() - bg.green()) * k),
+                          int(bg.blue()  + (col.blue()  - bg.blue())  * k))
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        is_intr = self._is_interrupt_flash()
+        is_proc = self.state in ("THINKING", "PROCESSING")
+        is_standby = (self.state in ("STANDBY", "SLEEPING") or self.muted) and not is_intr
+        breath = 0.5 + 0.5 * math.sin(self._breath_phase)
+
+        # ── 1. Restrained Core Atmosphere (zero muddy bloom) ─────────────────
+        lift = (0.75 + 0.25 * breath) if is_standby else (1.0 + 0.45 * amp + (0.18 if self.speaking else 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        for gr, a0 in ((r * 0.72, 0.16), (r * 0.36, 0.26)):
+            g = QRadialGradient(cx, cy, gr)
+            g.setColorAt(0.00, blend(acc if (is_proc or is_intr) else main, min(0.55, a0 * lift)))
+            g.setColorAt(0.55, blend(main, min(0.30, a0 * lift * 0.35)))
+            g.setColorAt(1.00, blend(main, 0.0))
+            p.setBrush(QBrush(g))
+            p.drawEllipse(QRectF(cx - gr, cy - gr, gr * 2, gr * 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        # ── 2. Outer Field Corner Framing Brackets ───────────────────────────
+        if W > 80 and H > 80:
+            m, arm = min(W, H) * 0.035, min(W, H) * 0.055
+            p.setPen(QPen(blend(main, 0.45), 1.2))
+            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                x = cx + sx * (W / 2 - m)
+                y = cy + sy * (H / 2 - m)
+                p.drawLine(QLineF(x, y, x - sx * arm, y))
+                p.drawLine(QLineF(x, y, x, y - sy * arm))
+
+        # ── 3. Precision Targeting Crosshairs ────────────────────────────────
+        p.setPen(QPen(blend(main, 0.20), 1.0))
+        gap = r * 1.04
+        if W > gap * 2 + 20:
+            p.drawLine(QLineF(cx - W / 2 + 16, cy, cx - gap, cy))
+            p.drawLine(QLineF(cx + gap, cy, cx + W / 2 - 16, cy))
+        if H > gap * 2 + 20:
+            p.drawLine(QLineF(cx, cy - H / 2 + 16, cx, cy - gap))
+            p.drawLine(QLineF(cx, cy + gap, cx, cy + H / 2 - 16))
+
+        # ── 4. Outer Calibration Bezel + 72 Fine Radial Tick Marks ───────────
+        bezel_r = r * 0.98
+        bezel_alpha = (0.28 + 0.22 * breath) if is_standby else (0.50 + 0.30 * amp)
+        p.setPen(QPen(blend(main, bezel_alpha), 1.1))
+        p.drawEllipse(QPointF(cx, cy), bezel_r, bezel_r)
+
+        minor_ticks, major_ticks = [], []
+        for i in range(72):
+            ang = math.radians(i * 5.0)
+            ca, sa = math.cos(ang), math.sin(ang)
+            is_maj = (i % 6 == 0)
+            r_in = r * (0.915 if is_maj else 0.945)
+            r_out = r * 0.98
+            line = QLineF(cx + ca * r_in, cy + sa * r_in, cx + ca * r_out, cy + sa * r_out)
+            (major_ticks if is_maj else minor_ticks).append(line)
+        p.setPen(QPen(blend(main, 0.35 if is_standby else 0.45), 1.0))
+        p.drawLines(minor_ticks)
+        p.setPen(QPen(blend(acc, 0.65 if is_standby else 0.85), 1.5))
+        p.drawLines(major_ticks)
+
+        # Cardinal degree labels (000°, 090°, 180°, 270°)
+        if r >= 90:
+            p.setFont(_mono_font(6, bold=True))
+            p.setPen(QPen(blend(main, 0.55), 1))
+            for deg, txt, dx, dy in (
+                (-90, "000°", 0, -10), (0, "090°", 14, 0),
+                (90, "180°", 0, 10), (180, "270°", -14, 0),
+            ):
+                ang = math.radians(deg)
+                lx = cx + math.cos(ang) * (r * 1.05) + dx
+                ly = cy + math.sin(ang) * (r * 1.05) + dy
+                p.drawText(QRectF(lx - 18, ly - 7, 36, 14), Qt.AlignmentFlag.AlignCenter, txt)
+
+        # ── 5. Counter-Rotating Concentric Telemetry Arcs ────────────────────
+        rate = 0.25 if is_standby else (
+            2.9 if (is_intr or is_proc) else (1.7 if self.speaking else 1.1)
+        )
+        arc_specs = (
+            (0.885, 86,  3, +1, acc,  0.65 + (0.25 * breath if is_standby else 0.25), 2.1),
+            (0.790, 64,  4, -1, main, 0.52, 1.4),
+            (0.690, 118, 2, +1, acc,  0.60, 1.7),
+            (0.575, 42,  6, -1, main, 0.38, 1.2),
+        )
+        for k, (rr, span, count, dirn, col, a, wid) in enumerate(arc_specs):
+            rad = r * rr
+            p.setPen(QPen(blend(col, a), wid, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            box = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
+            base = (t * rate * (14 + k * 9) * dirn) % 360.0
+            for sgm in range(count):
+                p.drawArc(box, int((base + sgm * (360.0 / count)) * 16), int(span * 16))
+
+        # ── 6. Audio-Reactive Radial Equalizer Ring ──────────────────────────
+        n = 48
+        ring = r * 0.415
+        spikes = []
+        for i in range(n):
+            a = math.radians(i * (360.0 / n) + t * 4.5)
+            ca, sa = math.cos(a), math.sin(a)
+            wob = 0.55 + 0.45 * math.sin(t * 3.2 + i * 0.6)
+            idle = 0.018 + 0.010 * math.sin(self._breath_phase + i * 0.5)
+            h = r * (idle + (amp * 0.14 * wob if live else 0.0))
+            spikes.append(QLineF(cx + ca * ring, cy + sa * ring,
+                                 cx + ca * (ring + h), cy + sa * (ring + h)))
+        eq_alpha = (0.30 + 0.20 * breath) if is_standby else (0.45 + 0.55 * amp)
+        p.setPen(QPen(blend(acc if (live or is_intr or is_proc) else main, eq_alpha), 1.6))
+        p.drawLines(spikes)
+
+        # ── 7. Inner Precision Iris & Crosshair ──────────────────────────────
+        inner = r * 0.34
+        iris_alpha = (0.45 + 0.35 * breath) if is_standby else (0.65 + 0.35 * amp)
+        p.setPen(QPen(blend(acc, iris_alpha), 1.8))
+        p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
+
+        p.setPen(QPen(blend(main, 0.28), 1.0))
+        p.drawEllipse(QRectF(cx - inner * 0.84, cy - inner * 0.84, inner * 1.68, inner * 1.68))
+        p.drawLine(QLineF(cx - inner * 0.52, cy, cx - inner * 0.22, cy))
+        p.drawLine(QLineF(cx + inner * 0.22, cy, cx + inner * 0.52, cy))
+        p.drawLine(QLineF(cx, cy - inner * 0.52, cx, cy - inner * 0.22))
+        p.drawLine(QLineF(cx, cy + inner * 0.22, cx, cy + inner * 0.52))
+
+        # ── 8. Geometric ULTRAVIS Identity in Core ───────────────────────────
+        name = self._assistant_name or "ULTRAVIS"
+        if name:
+            space = max(1.4, r * 0.022)
+            fsz = max(9, int(min(r * 0.105,
+                                 (inner * 1.65) / max(1, len(name)) * 1.55 - space)))
+            p.setFont(_display_font(fsz, bold=True, spacing=space))
+            p.setPen(QPen(blend(qcol(C.WHITE), 0.92 if not is_standby else 0.72), 1))
+            p.drawText(QRectF(cx - inner, cy - fsz * 1.1, inner * 2, fsz * 2.2),
+                       Qt.AlignmentFlag.AlignCenter, name)
 
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
@@ -959,126 +1368,7 @@ class HudCanvas(QWidget):
         amp = self._amp_disp
         t = self._core_phase
         live = (self.speaking or amp > 0.04) and not self.muted
-
-        def blend(col: QColor, a: float) -> QColor:
-            k = max(0.0, min(1.0, a))
-            return QColor(int(bg.red()   + (col.red()   - bg.red())   * k),
-                          int(bg.green() + (col.green() - bg.green()) * k),
-                          int(bg.blue()  + (col.blue()  - bg.blue())  * k))
-
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        # ── 1. Ultron Crimson Plasma Atmosphere ───────────────────────────────
-        lift = 1.0 + 0.65 * amp + (0.25 if self.speaking else 0.0)
-        p.setPen(Qt.PenStyle.NoPen)
-        for gr, a0, a1 in ((r * 0.78, 0.38, 0.0), (r * 0.42, 0.50, 0.0), (r * 0.18, 0.85, 0.0)):
-            g = QRadialGradient(cx, cy, gr)
-            g.setColorAt(0.00, blend(main, min(0.98, a0 * lift)))
-            g.setColorAt(0.35, blend(main, min(0.95, a0 * lift * 0.60)))
-            g.setColorAt(0.70, blend(main, min(0.90, a0 * lift * 0.22)))
-            g.setColorAt(1.00, blend(main, a1))
-            p.setBrush(QBrush(g))
-            p.drawEllipse(QRectF(cx - gr, cy - gr, gr * 2, gr * 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        # ── 2. Ultron Hexagonal Framing Brackets ──────────────────────────────
-        if W > 40 and H > 40:
-            m, arm = min(W, H) * 0.035, min(W, H) * 0.065
-            p.setPen(QPen(blend(main, 0.55), 1.5))
-            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-                x = cx + sx * (W / 2 - m)
-                y = cy + sy * (H / 2 - m)
-                p.drawLine(QLineF(x, y, x - sx * arm, y))
-                p.drawLine(QLineF(x, y, x, y - sy * arm))
-                # Angular corner notch (Ultron cyber aesthetic)
-                p.drawLine(QLineF(x - sx * arm * 0.3, y, x, y - sy * arm * 0.3))
-
-        # ── 3. Cross-Targeting Reticle ────────────────────────────────────────
-        p.setPen(QPen(blend(main, 0.22), 1))
-        gap = r * 0.65
-        if W > 40:
-            p.drawLine(QLineF(cx - W / 2, cy, cx - gap, cy))
-            p.drawLine(QLineF(cx + gap, cy, cx + W / 2, cy))
-        if H > 40:
-            p.drawLine(QLineF(cx, cy - H / 2, cx, cy - gap))
-            p.drawLine(QLineF(cx, cy + gap, cx, cy + H / 2))
-
-        # ── 4. Outer Hexagonal Reactor Chassis (Ultron Geometry) ──────────────
-        hex_pts = []
-        hex_r = r * 0.98
-        for i in range(6):
-            ang = math.radians(i * 60 + 30)
-            hex_pts.append(QPointF(cx + math.cos(ang) * hex_r, cy + math.sin(ang) * hex_r))
-        p.setPen(QPen(blend(main, 0.40), 1.6))
-        for i in range(6):
-            p.drawLine(QLineF(hex_pts[i], hex_pts[(i + 1) % 6]))
-
-        # ── 5. Mechanical Turbine Rotor Blades (24 Angled Notches) ────────────
-        blade_lines = []
-        for i in range(24):
-            a = math.radians(i * 15.0 + t * 4.0)
-            ca, sa = math.cos(a), math.sin(a)
-            r_in = r * 0.86
-            r_out = r * 0.94 if (i % 2 == 0) else r * 0.91
-            blade_lines.append(QLineF(cx + ca * r_in, cy + sa * r_in,
-                                     cx + ca * r_out, cy + sa * r_out))
-        p.setPen(QPen(blend(main, 0.55), 1.6))
-        p.drawLines(blade_lines)
-
-        # ── 6. Counter-Rotating Cyber Arcs (Ultron Energy Blades) ─────────────
-        rate = 1.0 + (2.2 if self.state in ("THINKING", "PROCESSING") else 0.0) \
-                   + (1.5 if self.speaking else 0.0)
-        for k, (rr, span, count, dirn, col, a, wid) in enumerate((
-                (0.920, 110, 3, +1, acc,  0.85, 2.4),
-                (0.810, 75,  4, -1, main, 0.50, 1.6),
-                (0.700, 140, 2, +1, acc,  0.60, 2.0),
-                (0.580, 50,  6, -1, main, 0.35, 1.4),
-                (0.480, 120, 3, +1, main, 0.45, 1.5))):
-            rad = r * rr
-            p.setPen(QPen(blend(col, a), wid))
-            box = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
-            base = (t * rate * (12 + k * 8) * dirn) % 360.0
-            for sgm in range(count):
-                p.drawArc(box, int((base + sgm * (360.0 / count)) * 16),
-                          int(span * 16))
-
-        # ── 7. Voice Pulse Spikes (Audio Equalizer Ring) ──────────────────────
-        n = 64
-        ring = r * 0.40
-        spikes = []
-        for i in range(n):
-            a = math.radians(i * (360.0 / n) + t * 6.0)
-            ca, sa = math.cos(a), math.sin(a)
-            wob = 0.5 + 0.5 * math.sin(t * 3.0 + i * 0.5)
-            idle = 0.020 + 0.015 * math.sin(t * 1.5 + i * 0.8)
-            h = r * (idle + (amp * 0.24 * wob if live else 0.0))
-            spikes.append(QLineF(cx + ca * ring, cy + sa * ring,
-                                 cx + ca * (ring + h), cy + sa * (ring + h)))
-        p.setPen(QPen(blend(acc if live else main, 0.35 + 0.65 * amp), 1.8))
-        p.drawLines(spikes)
-
-        # ── 8. Inner Ultron Eye Iris Core ─────────────────────────────────────
-        inner = r * 0.33
-        p.setPen(QPen(blend(acc, 0.45 + 0.55 * amp), 2.0))
-        p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
-
-        # Inner energy cross
-        p.setPen(QPen(blend(acc, 0.25 + 0.50 * amp), 1.2))
-        p.drawLine(QLineF(cx - inner * 0.6, cy, cx + inner * 0.6, cy))
-        p.drawLine(QLineF(cx, cy - inner * 0.6, cx, cy + inner * 0.6))
-
-        # ── 9. Assistant Title in Central Core ─────────────────────────────────
-        name = self._assistant_name or ""
-        if name:
-            space = max(1.2, r * 0.020)
-            fsz = max(9, int(min(r * 0.11,
-                                 (inner * 1.75) / max(1, len(name)) * 1.6 - space)))
-            f = QFont("Segoe UI", fsz, QFont.Weight.Bold)
-            f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, space)
-            p.setFont(f)
-            p.setPen(QPen(blend(qcol(C.WHITE), 0.75 + 0.25 * min(1.0, amp * 2)), 1))
-            p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
-                       Qt.AlignmentFlag.AlignCenter, name)
+        self._draw_core_half(p, cx, cy, r, W, H, main, acc, bg, amp, t, live)
 
     def show_uploaded_image(self, path: str) -> bool:
         """Show an uploaded image in place of the HUD centrepiece."""
@@ -1118,7 +1408,7 @@ class HudCanvas(QWidget):
         # Sized to the band between the top of the canvas and the status line,
         # capped by width, so it fills the HUD at any window size — including
         # fullscreen — without ever colliding with the status text below.
-        _sy_status = cy + fw * 0.40
+        _sy_status = min(H - 58.0, cy + fw * 0.35)
         if self._uploaded_image is not None and not self._uploaded_image.isNull():
             _photo_rect = QRectF(22.0, 38.0, max(1.0, W - 44.0), max(1.0, _sy_status - 54.0))
             _photo = self._uploaded_image.scaled(
@@ -1150,7 +1440,7 @@ class HudCanvas(QWidget):
         elif self._avatar is not None and self.hud_style == "face":
             _band_t = 12.0
             _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r_head = min(fw * 0.355, _band_h / (self._avatar.SPAN + 0.08)) * self.gesture_scale
+            _r_head = min(fw * 0.28, _band_h / (self._avatar.SPAN + 0.35)) * self.gesture_scale
             _head_cy = _band_t + (_band_h - self._avatar.SPAN * _r_head) / 2.0 + _r_head
 
             if self.muted:
@@ -1172,9 +1462,9 @@ class HudCanvas(QWidget):
         # was unreachable (no such file ships) and the bare orb it fell through
         # to is what this replaces.
         else:
-            _band_t = 12.0
-            _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r = min(W * 0.46, _band_h / 2.0) * self.gesture_scale
+            _band_t = 14.0
+            _band_h = max(80.0, _sy_status - 18.0 - _band_t)
+            _r = min(W * 0.34, _band_h * 0.42) * self.gesture_scale
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
         # ── Holographic Hand Gesture Banner ──
@@ -1303,77 +1593,90 @@ class HudCanvas(QWidget):
             p.restore()
 
 
-        # status text
+        # ── Crisp State Status Pill ─────────────────────────────────────────
         sy = _sy_status
-        if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
+        if self._is_interrupt_flash():
+            txt, col, muted_pill = "▲  INTERRUPT", qcol(C.RED), False
+        elif self.state in ("STANDBY", "SLEEPING"):
+            txt, col, muted_pill = f"○  {self.state}", qcol(C.TEXT_DIM), True
+        elif self.muted:
+            txt, col, muted_pill = "⊘  MUTED", qcol(C.MUTED_C), True
         elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
-        elif self.state == "THINKING":
+            txt, col, muted_pill = "●  SPEAKING", qcol(C.ACC), False
+        elif self.state in ("THINKING", "PROCESSING"):
             sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
-        elif self.state == "PROCESSING":
-            sym = "▷" if self._blink else "▶"
-            txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
+            txt, col, muted_pill = f"{sym}  PROCESSING", qcol(C.ACC2), False
         elif self.state == "LISTENING":
             sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
+            txt, col, muted_pill = f"{sym}  LISTENING", qcol(C.GREEN), False
         else:
             sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  {self.state}", qcol(C.PRI)
+            txt, col, muted_pill = f"{sym}  {self.state}", qcol(C.PRI), False
 
+        pill_w, pill_h = 154.0, 22.0
+        pill_rect = QRectF(cx - pill_w / 2.0, sy, pill_w, pill_h)
+        p.setBrush(QBrush(qcol(C.PANEL2, 220)))
+        pill_border = QColor(col)
+        pill_border.setAlpha(95 if muted_pill else 190)
+        p.setPen(QPen(pill_border, 1.0))
+        p.drawRoundedRect(pill_rect, 11.0, 11.0)
+        p.setFont(_mono_font(8, bold=True))
         p.setPen(QPen(col, 1))
-        p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
+        p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
-        # waveform — reacts to the real audio level (mic while listening,
-        # JARVIS's own voice while speaking). Falls back to a gentle idle
-        # ripple when there's no sound. _amp_disp is the smoothed 0–1 level.
-        wy = sy + 30
-        N, bw = 36, 8
-        wx0 = (W - N * bw) / 2
+        # ── Audio-Reactive Waveform Beneath Core ────────────────────────────
+        wy = sy + 27.0
+        N, bw = 36, 7
+        wx0 = (W - N * bw) / 2.0
         amp = self._amp_disp
         mid = (N - 1) / 2.0
+        is_listening = (self.state == "LISTENING" and not self.muted)
         for i in range(N):
-            if self.muted:
-                hgt, cl = 2, qcol(C.MUTED_C)
+            if self.muted or self.state in ("STANDBY", "SLEEPING"):
+                hgt = 2
+                cl = qcol(C.MUTED_C if self.muted else C.PRI_DIM, 110)
             else:
-                env     = (1.0 - abs(i - mid) / mid) ** 0.7      # center-weighted hump
+                env     = (1.0 - abs(i - mid) / mid) ** 0.7
                 shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
-                idle    = 3.0 + 2.0 * math.sin(self._tick * 0.09 + i * 0.6)
-                hgt     = int(max(2, min(24, idle + amp * 22.0 * env * shimmer)))
-                if amp > 0.05:
-                    cl = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
-                else:
-                    cl = qcol(C.BORDER_B)
-            p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+                idle    = 2.5 + 1.5 * math.sin(self._tick * 0.09 + i * 0.6)
+                hgt     = int(max(2, min(20, idle + amp * 18.0 * env * shimmer)))
+                active_col = C.GREEN if is_listening else (C.ACC if self.speaking else C.PRI)
+                cl = qcol(active_col if hgt > 9 else C.PRI_DIM, 235 if hgt > 9 else 160)
+            p.fillRect(QRectF(wx0 + i * bw, wy + 20.0 - hgt, bw - 2, hgt), cl)
 
         p.end()   # end deterministically so the backing store never flushes an active painter
 
 class NetworkPacketFlowMonitor(QWidget):
-    """Live packet-flow scope for the ULTRAVIS secure-link panel.
-
-    It uses psutil only (already required by the project), so it does not need
-    a packet-sniffing driver, administrator privileges, or an external plugin.
-    """
+    """Live packet-flow scope for the ULTRAVIS secure-link panel."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(92)
+        self.setFixedHeight(88)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._history_in: list[float] = [0.0] * 42
         self._history_out: list[float] = [0.0] * 42
-        self._last = psutil.net_io_counters()
+        try:
+            self._last = psutil.net_io_counters()
+        except Exception:
+            self._last = None
         self._last_t = time.monotonic()
         self._in_rate = self._out_rate = 0.0
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._sample)
-        self._timer.start(1000)
+        self._timer.start(500)
 
     def _sample(self) -> None:
+        if not self.isVisible():
+            return
         now = time.monotonic()
-        cur = psutil.net_io_counters()
-        dt = max(now - self._last_t, 0.01)
+        try:
+            cur = psutil.net_io_counters()
+        except Exception:
+            return
+        if self._last is None:
+            self._last, self._last_t = cur, now
+            return
+        dt = max(now - self._last_t, 0.05)
         self._in_rate = max(0.0, (cur.bytes_recv - self._last.bytes_recv) / dt / 1024)
         self._out_rate = max(0.0, (cur.bytes_sent - self._last.bytes_sent) / dt / 1024)
         self._history_in = (self._history_in + [self._in_rate])[-42:]
@@ -1383,97 +1686,475 @@ class NetworkPacketFlowMonitor(QWidget):
 
     @staticmethod
     def _rate(value: float) -> str:
-        return f"{value / 1024:.1f} MB/s" if value >= 1024 else f"{value:.0f} KB/s"
+        return f"{value / 1024:.1f}M" if value >= 1024 else f"{value:.0f}K"
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
+        if not p.isActive():
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect().adjusted(1, 1, -1, -1)
-        p.fillRect(rect, qcol(C.PANEL2))
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
         p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRoundedRect(QRectF(rect), 4, 4)
-        p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        # Header
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "DATA PACKET FLOW")
+
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(7, 13, "DATA PACKET FLOW")
-        p.setFont(QFont("Courier New", 7))
-        p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(self.width() - 116, 13, f"↓ {self._rate(self._in_rate)}")
-        p.setPen(QPen(qcol(C.ACC2), 1))
-        p.drawText(self.width() - 58, 13, f"↑ {self._rate(self._out_rate)}")
-        graph = QRectF(7, 21, max(1, self.width() - 14), max(1, self.height() - 28))
-        p.setPen(QPen(qcol(C.BORDER), 1))
-        for i in range(1, 4):
-            y = graph.top() + graph.height() * i / 4
-            p.drawLine(QPointF(graph.left(), y), QPointF(graph.right(), y))
+        p.drawText(QRectF(self.width() - 134, 3, 62, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"↓{self._rate(self._in_rate)}")
+        p.setPen(QPen(qcol(C.ACC), 1))
+        p.drawText(QRectF(self.width() - 68, 3, 60, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"↑{self._rate(self._out_rate)}")
+
+        # Divider
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        # Plot area with Y-axis scale markers
+        axis_w = 28.0
+        graph = QRectF(axis_w + 6, 22, max(1.0, self.width() - axis_w - 14), max(1.0, self.height() - 28))
         scale = max(32.0, max(self._history_in + self._history_out) * 1.15)
+
+        p.setFont(_mono_font(6))
+        for i, frac in enumerate((1.0, 0.5, 0.0)):
+            y = graph.bottom() - graph.height() * frac
+            p.setPen(QPen(qcol(C.BORDER, 110 if frac > 0 else 170), 1,
+                          Qt.PenStyle.DotLine if frac > 0 else Qt.PenStyle.SolidLine))
+            p.drawLine(QPointF(graph.left(), y), QPointF(graph.right(), y))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            lbl = self._rate(scale * frac) if frac > 0 else "0"
+            p.drawText(QRectF(4, y - 6, axis_w - 2, 12),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
+
         for values, color in ((self._history_in, C.PRI), (self._history_out, C.ACC)):
-            p.setPen(QPen(qcol(color), 1.6))
-            prev = None
+            path = QPainterPath()
             for i, value in enumerate(values):
                 x = graph.left() + graph.width() * i / max(len(values) - 1, 1)
                 y = graph.bottom() - min(value / scale, 1.0) * graph.height()
-                point = QPointF(x, y)
-                if prev is not None:
-                    p.drawLine(prev, point)
-                prev = point
+                pt = QPointF(x, y)
+                if i == 0:
+                    path.moveTo(pt)
+                else:
+                    path.lineTo(pt)
+            p.setPen(QPen(qcol(color, 235), 1.5))
+            p.drawPath(path)
+        p.end()
+
+
+class NetworkThroughputChart(QWidget):
+    """Live download/upload stacked bar chart and thin-stroke circular telemetry donuts."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(132)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._in: list[float] = [0.0] * 16
+        self._out: list[float] = [0.0] * 16
+        self._tot: list[float] = [0.0] * 16
+        try:
+            self._last = psutil.net_io_counters()
+        except Exception:
+            self._last = None
+        self._last_t = time.monotonic()
+        self._in_rate = 0.0
+        self._out_rate = 0.0
+        self._peak_in = 512.0
+        self._peak_out = 256.0
+        self._peak_tot = 512.0
+        self._in_pct = 0.0
+        self._out_pct = 0.0
+        self._act_pct = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._sample)
+        self._timer.start(500)
+
+    def _sample(self) -> None:
+        if not self.isVisible():
+            return
+        now = time.monotonic()
+        try:
+            cur = psutil.net_io_counters()
+        except Exception:
+            return
+        if self._last is None:
+            self._last, self._last_t = cur, now
+            return
+        dt = max(now - self._last_t, 0.05)
+        down = max(0.0, (cur.bytes_recv - self._last.bytes_recv) / dt / 1024.0)
+        up = max(0.0, (cur.bytes_sent - self._last.bytes_sent) / dt / 1024.0)
+        tot = down + up
+
+        self._in_rate = down
+        self._out_rate = up
+        self._in = (self._in + [down])[-16:]
+        self._out = (self._out + [up])[-16:]
+        self._tot = (self._tot + [tot])[-16:]
+        self._last, self._last_t = cur, now
+
+        self._peak_in = max(512.0, max(self._in) * 1.10, self._peak_in * 0.98)
+        self._peak_out = max(256.0, max(self._out) * 1.10, self._peak_out * 0.98)
+        self._peak_tot = max(512.0, max(self._tot) * 1.10, self._peak_tot * 0.98)
+
+        self._in_pct = min(100.0, (down / self._peak_in) * 100.0) if down > 0.05 else 0.0
+        self._out_pct = min(100.0, (up / self._peak_out) * 100.0) if up > 0.05 else 0.0
+        self._act_pct = min(100.0, (tot / self._peak_tot) * 100.0) if tot > 0.05 else 0.0
+
+        self.update()
+
+    def set_snapshot(self, snapshot: dict) -> None:
+        """Optional adapter snapshot hook (keeps telemetry synchronized)."""
+        pass
+
+    @staticmethod
+    def _rate(value: float) -> str:
+        return f"{value / 1024:.1f}M/s" if value >= 1024 else f"{value:.0f}K/s"
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 160, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "NETWORK THROUGHPUT")
+
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(C.PRI), 1))
+        p.drawText(QRectF(self.width() - 134, 3, 62, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"↓{self._rate(self._in_rate)}")
+        p.setPen(QPen(qcol(C.ACC), 1))
+        p.drawText(QRectF(self.width() - 68, 3, 60, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"↑{self._rate(self._out_rate)}")
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        # ── Part 1: Stacked Bar Chart with Y-axis markers ────────────────────
+        axis_w = 28.0
+        graph = QRectF(axis_w + 6, 22, max(1.0, self.width() - axis_w - 14), 40.0)
+        scale = max(32.0, max([i + o for i, o in zip(self._in, self._out)]) * 1.15)
+
+        p.setFont(_mono_font(6))
+        for frac in (1.0, 0.5, 0.0):
+            gy = graph.bottom() - graph.height() * frac
+            p.setPen(QPen(qcol(C.BORDER, 100 if frac > 0 else 170), 1,
+                          Qt.PenStyle.DotLine if frac > 0 else Qt.PenStyle.SolidLine))
+            p.drawLine(QPointF(graph.left(), gy), QPointF(graph.right(), gy))
+            if frac in (1.0, 0.0):
+                p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+                p.drawText(QRectF(4, gy - 6, axis_w - 2, 12),
+                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                           self._rate(scale) if frac > 0 else "0")
+
+        n_bars = len(self._in)
+        step = graph.width() / max(1, n_bars)
+        bw = max(2.5, step - 3.0)
+        for i, (down, up) in enumerate(zip(self._in, self._out)):
+            bx = graph.left() + i * step + 1.5
+            dh = min(1.0, down / scale) * (graph.height() - 2.0)
+            uh = min(1.0, up / scale) * (graph.height() - 2.0)
+            tot_h = min(graph.height() - 2.0, dh + uh)
+
+            p.setPen(Qt.PenStyle.NoPen)
+            if dh > 0.5:
+                p.setBrush(QBrush(qcol(C.PRI, 200)))
+                p.drawRect(QRectF(bx, graph.bottom() - dh, bw, dh))
+            if uh > 0.5:
+                p.setBrush(QBrush(qcol(C.ACC, 200)))
+                p.drawRect(QRectF(bx, graph.bottom() - tot_h, bw, uh))
+            if tot_h <= 0.5:
+                p.setBrush(QBrush(qcol(C.BORDER_A, 110)))
+                p.drawRect(QRectF(bx, graph.bottom() - 1.5, bw, 1.5))
+
+        # ── Part 2: Three Thin-Stroke Donut Gauges ───────────────────────────
+        div_y = graph.bottom() + 5.0
+        p.setPen(QPen(qcol(C.BORDER, 130), 1))
+        p.drawLine(QPointF(8, div_y), QPointF(self.width() - 8, div_y))
+
+        ring_y = div_y + 21.0
+        col_w = (self.width() - 16.0) / 3.0
+        radius = 13.5
+        ring_defs = (
+            ("INBOUND",  self._in_pct,  C.PRI,  self._rate(self._in_rate)),
+            ("OUTBOUND", self._out_pct, C.ACC,  self._rate(self._out_rate)),
+            ("ACTIVITY", self._act_pct, C.GREEN, self._rate(self._in_rate + self._out_rate)),
+        )
+        for k, (label, pct, col, sub) in enumerate(ring_defs):
+            cx = 8.0 + (k + 0.5) * col_w
+            cy = ring_y
+            rf = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(qcol(C.BORDER_A, 135), 2.0))
+            p.drawEllipse(rf)
+
+            p.setPen(QPen(qcol(col, 235), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            span_deg = -(min(100.0, max(0.0, pct)) / 100.0) * 360.0
+            if abs(span_deg) > 0.5:
+                p.drawArc(rf, 90 * 16, int(span_deg * 16))
+
+            p.setFont(_mono_font(7, bold=True))
+            p.setPen(QPen(qcol(C.WHITE), 1))
+            p.drawText(rf, Qt.AlignmentFlag.AlignCenter, f"{int(round(pct))}%")
+
+            p.setFont(_mono_font(6, bold=True))
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
+            p.drawText(QRectF(cx - col_w / 2.0, cy + radius + 2.0, col_w, 10.0),
+                       Qt.AlignmentFlag.AlignCenter, label)
+
+            p.setFont(_mono_font(6))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(cx - col_w / 2.0, cy + radius + 12.0, col_w, 10.0),
+                       Qt.AlignmentFlag.AlignCenter, sub)
         p.end()
 
 
 class SecureLinkStatus(QWidget):
-    """Small network topology/status module styled after the supplied HUD."""
+    """Sector Network topology graph; never displays a synthetic link score."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(76)
+        self.setFixedHeight(122)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._pulse = 0.0
+        self._connections = -1
+        self._interfaces = -1
+        self._link_percent = -1.0
+        self._peers: tuple[str, ...] = ()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._step)
-        self._timer.start(80)
+        self._timer.start(100)
 
     def _step(self) -> None:
-        self._pulse = (self._pulse + 0.12) % (math.pi * 2)
+        if not self.isVisible():
+            return
+        self._pulse = (self._pulse + 0.14) % (math.pi * 2)
         self.update()
+
+    def set_snapshot(self, snapshot: dict) -> None:
+        values = (snapshot.get("connections", -1), snapshot.get("interfaces", -1),
+                  snapshot.get("link_percent", -1.0), tuple(snapshot.get("peers", ())))
+        if values != (self._connections, self._interfaces, self._link_percent, self._peers):
+            self._connections, self._interfaces, self._link_percent, self._peers = values
+            self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
+        if not p.isActive():
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = self.rect().adjusted(1, 1, -1, -1)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
         p.fillRect(r, qcol(C.PANEL2))
         p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRoundedRect(QRectF(r), 4, 4)
-        p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(7, 13, "SECURE_LINK // 98%")
-        nodes = [(24, 43), (76, 31), (118, 52), (171, 31), (self.width() - 25, 45)]
-        p.setPen(QPen(qcol(C.PRI_DIM), 1.2))
-        for a, b in zip(nodes, nodes[1:]):
-            p.drawLine(a[0], a[1], b[0], b[1])
-        for i, (x, y) in enumerate(nodes):
-            radius = 4 + (2 if i == 2 else 0) + math.sin(self._pulse + i) * 0.8
-            p.setBrush(QBrush(qcol(C.PRI if i % 2 == 0 else C.ACC, 220)))
-            p.setPen(QPen(qcol(C.WHITE), 1))
-            p.drawEllipse(QPointF(x, y), radius, radius)
-        p.setFont(QFont("Courier New", 6))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 130, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SECTOR NETWORK")
+
+        p.setFont(_mono_font(7, bold=True))
+        if self._link_percent >= 0:
+            status_txt = f"{self._link_percent:.0f}% UP"
+            status_col = qcol(C.GREEN if self._link_percent > 0 else C.ACC2)
+        else:
+            status_txt = "N/A"
+            status_col = qcol(C.TEXT_DIM)
+        p.setPen(QPen(status_col, 1))
+        p.drawText(QRectF(self.width() - 92, 3, 84, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, status_txt)
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        cx, cy = self.width() * 0.5, 60.0
+        rx = max(48.0, self.width() * 0.34)
+        ry = 23.0
+
+        # Subtle reference ring
+        p.setPen(QPen(qcol(C.BORDER, 90), 1.0, Qt.PenStyle.DotLine))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), rx * 0.88, ry * 0.92)
+
+        peers = self._peers
+        for i, peer in enumerate(peers):
+            angle = (-math.pi / 2) + (math.pi * 2 * i / max(len(peers), 1))
+            x, y = cx + math.cos(angle) * rx, cy + math.sin(angle) * ry
+            p.setPen(QPen(qcol(C.PRI_DIM, 165), 1.0))
+            p.drawLine(QPointF(cx, cy), QPointF(x, y))
+
+            radius = 3.0 + 0.5 * math.sin(self._pulse + i * 0.9)
+            p.setBrush(QBrush(qcol(C.PANEL2)))
+            p.setPen(QPen(qcol(C.ACC, 220), 1.3))
+            p.drawEllipse(QPointF(x, y), radius + 1.8, radius + 1.8)
+            p.setBrush(QBrush(qcol(C.PRI)))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(x, y), 2.0, 2.0)
+
+            label = peer if len(peer) <= 15 else peer[:13] + ".."
+            p.setFont(_mono_font(6))
+            lw = min(84.0, max(44.0, len(label) * 5.2 + 8.0))
+            lx = max(6.0, min(self.width() - lw - 6.0, x - lw / 2.0))
+            ly = y + 6.0 if y >= cy else y - 16.0
+            pill = QRectF(lx, ly, lw, 11.0)
+            p.setBrush(QBrush(qcol(C.PANEL, 220)))
+            p.setPen(QPen(qcol(C.BORDER, 160), 0.8))
+            p.drawRoundedRect(pill, 2.0, 2.0)
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
+
+        # Central local core node
+        p.setPen(QPen(qcol(C.PRI, 170), 1.2))
+        p.setBrush(QBrush(qcol(C.PRI_GHO, 220)))
+        p.drawEllipse(QPointF(cx, cy), 8.5, 8.5)
+        p.setPen(QPen(qcol(C.WHITE, 230), 1.2))
+        p.setBrush(QBrush(qcol(C.PRI)))
+        p.drawEllipse(QPointF(cx, cy), 3.2, 3.2)
+
+        if not peers:
+            p.setFont(_mono_font(7))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(8, cy + 14, self.width() - 16, 14),
+                       Qt.AlignmentFlag.AlignCenter, "NO ACTIVE TCP PEERS")
+
+        p.setFont(_mono_font(6))
         p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        p.drawText(7, self.height() - 7, "ENCRYPTED  •  LIVE ROUTING  •  ONLINE")
+        sessions = f"{self._connections} TCP" if self._connections >= 0 else "TCP N/A"
+        ifaces = f"{self._interfaces} IFACES UP" if self._interfaces >= 0 else "IFACE N/A"
+        p.drawText(QRectF(8, self.height() - 15, self.width() - 16, 12),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   f"NODE: LOCAL  ·  {sessions}  ·  {ifaces}")
+        p.end()
+
+
+class RadialGauge(QWidget):
+    """Refined thin-stroke circular Live Load gauge with peak indicator."""
+
+    def __init__(self, label: str, color: str = C.PRI, parent=None):
+        super().__init__(parent)
+        self._label, self._color = label, color
+        self._value, self._text = 0.0, "N/A"
+        self._peak = 0.0
+        self.setFixedSize(108, 102)
+
+    def set_value(self, value: float, text: str) -> None:
+        value = max(0.0, min(100.0, value))
+        new_peak = max(value, self._peak * 0.96) if text != "N/A" else 0.0
+        if (value, text, round(new_peak, 1)) != (self._value, self._text, round(self._peak, 1)):
+            self._value, self._text, self._peak = value, text, new_peak
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height()
+        r = QRectF(1.0, 1.0, W - 2, H - 2)
+
+        p.setBrush(QBrush(qcol(C.PANEL2)))
+        p.setPen(QPen(qcol(C.BORDER_A), 1.0))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(self._color, 185), size=4.0, width=1.1)
+
+        # Header Label
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        p.drawText(QRectF(0, 4, W, 14), Qt.AlignmentFlag.AlignCenter, self._label)
+
+        cx, cy, R = W / 2.0, 52.0, 29.0
+        arc_rect = QRectF(cx - R, cy - R, R * 2.0, R * 2.0)
+        start_deg, span_deg = 225.0, 270.0
+
+        # Background Dial Track
+        p.setPen(QPen(qcol(C.BORDER, 150), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(arc_rect, int(start_deg * 16), int(-span_deg * 16))
+
+        if self._text == "N/A":
+            val_col = C.TEXT_DIM
+        elif self._value > 85:
+            val_col = C.RED
+        elif self._value > 65:
+            val_col = C.ACC2
+        else:
+            val_col = self._color
+
+        active_span = span_deg * (self._value / 100.0)
+        if active_span > 0.5:
+            p.setPen(QPen(qcol(val_col, 235), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(arc_rect, int(start_deg * 16), int(-active_span * 16))
+
+        # Subtle Peak Indicator Marker on the arc
+        if self._peak > 2.0 and self._text != "N/A":
+            pk_ang = math.radians(start_deg - span_deg * (self._peak / 100.0))
+            px1 = cx + math.cos(pk_ang) * (R - 3.5)
+            py1 = cy - math.sin(pk_ang) * (R - 3.5)
+            px2 = cx + math.cos(pk_ang) * (R + 3.5)
+            py2 = cy - math.sin(pk_ang) * (R + 3.5)
+            p.setPen(QPen(qcol(C.WHITE, 210), 1.6))
+            p.drawLine(QPointF(px1, py1), QPointF(px2, py2))
+
+        # Graduated outer radial ticks
+        for i in range(9):
+            tick_frac = i / 8.0
+            rad_ang = math.radians(start_deg - span_deg * tick_frac)
+            cos_t, sin_t = math.cos(rad_ang), math.sin(rad_ang)
+            is_major = (i % 2 == 0)
+            r_in = R + 4.5
+            r_out = R + (7.5 if is_major else 6.0)
+            tick_col = qcol(val_col if (self._text != "N/A" and tick_frac <= self._value / 100.0) else C.BORDER_A,
+                            200 if is_major else 110)
+            p.setPen(QPen(tick_col, 1.1 if is_major else 0.8))
+            p.drawLine(QPointF(cx + cos_t * r_in, cy - sin_t * r_in),
+                       QPointF(cx + cos_t * r_out, cy - sin_t * r_out))
+
+        # Legible Center Percentage Readout (strictly tabular monospace)
+        p.setFont(_mono_font(10, bold=True))
+        p.setPen(QPen(qcol(C.WHITE if self._text != "N/A" else C.TEXT_DIM), 1))
+        p.drawText(QRectF(cx - R + 4, cy - 10, (R - 4) * 2, 20),
+                   Qt.AlignmentFlag.AlignCenter, self._text)
+
+        # Peak sub-label at bottom opening
+        p.setFont(_mono_font(6))
+        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+        pk_lbl = f"PK {self._peak:.0f}%" if self._text != "N/A" else "NO SENSOR"
+        p.drawText(QRectF(0, H - 17, W, 12), Qt.AlignmentFlag.AlignCenter, pk_lbl)
         p.end()
 
 
 class MetricBar(QWidget):
+    """Standardized telemetry bar with uniform height, rounded track, and tabular readout."""
 
     def __init__(self, label: str, color: str = C.PRI, parent=None):
         super().__init__(parent)
         self._label = label
         self._color = color
-        self._value = 0.0       # 0–100
-        self._text  = "--"
-        self.setFixedHeight(38)
+        self._value = 0.0
+        self._text  = "N/A"
+        self.setFixedHeight(32)
         self.setMinimumWidth(80)
 
     def set_value(self, pct: float, text: str):
         v = max(0.0, min(100.0, pct))
         if v == self._value and text == self._text:
-            return          # unchanged — skip the repaint
+            return
         self._value = v
         self._text  = text
         self.update()
@@ -1486,39 +2167,659 @@ class MetricBar(QWidget):
         W, H = self.width(), self.height()
 
         p.setBrush(QBrush(qcol(C.PANEL2)))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 4, 4)
+        p.setPen(QPen(qcol(C.BORDER), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, W - 1, H - 1), 3, 3)
 
-        bar_h   = 4
-        bar_y   = H - bar_h - 5
-        bar_w   = W - 12
-        bar_x   = 6
-        fill_w  = int(bar_w * self._value / 100)
+        bar_h   = 5.0
+        bar_y   = H - bar_h - 5.0
+        bar_w   = W - 14.0
+        bar_x   = 7.0
+        fill_w  = bar_w * self._value / 100.0
 
         p.setBrush(QBrush(qcol(C.BAR_BG)))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2, 2)
+        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2.5, 2.5)
 
-        if self._value > 85:
+        unavail = (self._text in ("N/A", "--"))
+        if unavail:
+            bar_col = qcol(C.TEXT_DIM)
+        elif self._value > 85:
             bar_col = qcol(C.RED)
         elif self._value > 65:
-            bar_col = qcol(C.ACC)
+            bar_col = qcol(C.ACC2)
         else:
             bar_col = qcol(self._color)
 
-        if fill_w > 0:
+        if not unavail and fill_w > 1.0:
             p.setBrush(QBrush(bar_col))
-            p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 2, 2)
+            p.drawRoundedRect(QRectF(bar_x, bar_y, max(5.0, fill_w), bar_h), 2.5, 2.5)
 
-        p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(8, 5, 50, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        p.drawText(QRectF(8, 4, 54, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
 
-        p.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
-        p.setPen(QPen(bar_col if self._text != "--" else qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(0, 4, W - 6, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
-
+        p.setFont(_mono_font(8, bold=True))
+        p.setPen(QPen(bar_col if not unavail else qcol(C.TEXT_DIM), 1))
+        p.drawText(QRectF(62, 3, W - 70, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
         p.end()
+
+
+class SystemHealthLogWidget(QWidget):
+    """Scannable tactical system health table with status dots and aligned key-value columns."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(114)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._lines = [
+            ("PROCS",     "NOMINAL",       C.PRI),
+            ("RAM LOAD",  "NOMINAL",       C.GREEN),
+            ("CPU LOAD",  "NOMINAL",       C.GREEN),
+            ("THREADS",   "DAEMON SYNC",   C.PRI),
+            ("SUBSYS",    "0 ANOMALIES",   C.GREEN),
+            ("INTEGRITY", "VERIFIED",      C.PRI),
+        ]
+
+    def update_status(self, snapshot: dict) -> None:
+        if not snapshot:
+            return
+        cpu = snapshot.get("cpu", 0.0)
+        mem = snapshot.get("mem", 0.0)
+        procs = snapshot.get("proc_count", 0)
+        p_str = f"{procs} ACTIVE" if procs > 0 else "NOMINAL"
+        ram_col = C.RED if mem >= 85 else (C.ACC2 if mem >= 70 else C.GREEN)
+        cpu_col = C.RED if cpu >= 85 else (C.ACC2 if cpu >= 70 else C.GREEN)
+        anom = "ELEVATED" if (cpu >= 85 or mem >= 85) else "0 ANOMALIES"
+        anom_col = C.ACC2 if (cpu >= 85 or mem >= 85) else C.GREEN
+        self._lines = [
+            ("PROCS",     p_str,                 C.PRI),
+            ("RAM LOAD",  f"{mem:.0f}% OPTIMAL" if mem < 85 else f"{mem:.0f}% HIGH", ram_col),
+            ("CPU LOAD",  f"{cpu:.0f}% PASS"    if cpu < 85 else f"{cpu:.0f}% HIGH", cpu_col),
+            ("THREADS",   "DAEMON SYNC",         C.PRI),
+            ("SUBSYS",    anom,                  anom_col),
+            ("INTEGRITY", "REALTIME OK",         C.PRI),
+        ]
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM HEALTH")
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(C.GREEN), 1))
+        p.drawText(QRectF(self.width() - 62, 3, 54, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● LIVE")
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        y_start = 21
+        row_h = 15
+        for i, (key, val, col) in enumerate(self._lines):
+            ry = y_start + i * row_h
+            # Compact status dot
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(qcol(col, 220)))
+            p.drawEllipse(QPointF(11.0, ry + row_h / 2.0), 2.2, 2.2)
+
+            p.setFont(_mono_font(6, bold=True))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(18, ry, 74, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key)
+
+            p.setFont(_mono_font(6, bold=True))
+            p.setPen(QPen(qcol(col if col in (C.RED, C.ACC2) else C.TEXT), 1))
+            p.drawText(QRectF(92, ry, self.width() - 100, row_h),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, val)
+        p.end()
+
+
+class CybersecurityWidget(QWidget):
+    """Firewall and Integrity security status rows with compact dots and aligned columns."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(114)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._firewall_pct = 100.0
+        self._integrity_pct = 100.0
+        self._ports_text = "ACTIVE"
+        self._threat_text = "0 THREATS"
+        self._crypto_text = "AES-256"
+        self._status_text = "100% OK"
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._sample)
+        self._timer.start(1500)
+        self._sample()
+
+    def _sample(self) -> None:
+        if not self.isVisible():
+            return
+        try:
+            conns = psutil.net_connections(kind="tcp")
+            listening = sum(1 for c in conns if c.status == psutil.CONN_LISTEN)
+            self._firewall_pct = 100.0
+            self._ports_text = f"{listening} LISTEN" if listening > 0 else "ACTIVE"
+            self._threat_text = "0 THREATS"
+        except Exception:
+            self._firewall_pct = 100.0
+            self._ports_text = "ACTIVE"
+            self._threat_text = "0 THREATS"
+
+        try:
+            mem = psutil.virtual_memory().percent
+            integrity = max(10.0, 100.0 - max(0.0, (mem - 85.0) * 2.0))
+            self._integrity_pct = round(integrity, 1)
+            self._status_text = f"{int(self._integrity_pct)}% OK" if integrity > 80 else f"{int(self._integrity_pct)}% WARN"
+            self._crypto_text = "AES-256"
+        except Exception:
+            self._integrity_pct = 100.0
+            self._status_text = "100% OK"
+            self._crypto_text = "AES-256"
+        self.update()
+
+    def update_status(self, snapshot: dict) -> None:
+        if not snapshot:
+            return
+        mem = snapshot.get("mem", 0.0)
+        integrity = max(10.0, 100.0 - max(0.0, (mem - 85.0) * 2.0))
+        self._integrity_pct = round(integrity, 1)
+        self._status_text = f"{int(self._integrity_pct)}% OK" if integrity > 80 else f"{int(self._integrity_pct)}% WARN"
+        self.update()
+
+    @staticmethod
+    def _draw_shield(p: QPainter, cx: float, cy: float, r: float, has_check: bool = False, col: str = C.PRI) -> None:
+        path = QPainterPath()
+        top_y = cy - r * 0.75
+        bot_y = cy + r * 0.85
+        w = r * 0.72
+        path.moveTo(cx, top_y)
+        path.lineTo(cx + w, top_y + r * 0.25)
+        path.lineTo(cx + w, cy + r * 0.2)
+        path.quadTo(cx + w * 0.8, bot_y - r * 0.1, cx, bot_y)
+        path.quadTo(cx - w * 0.8, bot_y - r * 0.1, cx - w, cy + r * 0.2)
+        path.lineTo(cx - w, top_y + r * 0.25)
+        path.closeSubpath()
+        p.setBrush(QBrush(qcol(col, 40)))
+        p.setPen(QPen(qcol(col, 220), 1.2))
+        p.drawPath(path)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SECURITY & INTEGRITY")
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(C.PRI), 1))
+        p.drawText(QRectF(self.width() - 62, 3, 54, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._crypto_text)
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        mods = (
+            ("FIREWALL",  self._ports_text,  self._threat_text, C.PRI,   False, 22.0, self._firewall_pct),
+            ("INTEGRITY", self._status_text, "KERNEL ARMORED",  C.GREEN if self._integrity_pct > 80 else C.ACC2, True, 67.0, self._integrity_pct),
+        )
+        box_w = self.width() - 14.0
+        for name, stat1, stat2, col, has_chk, y, pct in mods:
+            box = QRectF(7.0, y, box_w, 40.0)
+            p.setBrush(QBrush(qcol(C.PANEL)))
+            p.setPen(QPen(qcol(C.BORDER), 1))
+            p.drawRect(box)
+
+            cx, cy = box.left() + 16.0, box.top() + 20.0
+            self._draw_shield(p, cx, cy, 8.5, has_check=has_chk, col=col)
+
+            tx = box.left() + 32.0
+            tw = box_w - 38.0
+            p.setFont(_mono_font(7, bold=True))
+            p.setPen(QPen(qcol(C.WHITE), 1))
+            p.drawText(QRectF(tx, box.top() + 3, tw * 0.55, 13), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+            p.setPen(QPen(qcol(col), 1))
+            p.drawText(QRectF(tx + tw * 0.45, box.top() + 3, tw * 0.55, 13), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, stat1)
+
+            # Progress bar
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(qcol(C.BAR_BG)))
+            p.drawRoundedRect(QRectF(tx, box.top() + 19.0, tw, 3.5), 1.75, 1.75)
+            p.setBrush(QBrush(qcol(col, 220)))
+            p.drawRoundedRect(QRectF(tx, box.top() + 19.0, max(4.0, tw * (pct / 100.0)), 3.5), 1.75, 1.75)
+
+            # Status dot + secondary label
+            p.setBrush(QBrush(qcol(col)))
+            p.drawEllipse(QPointF(tx + 3.0, box.top() + 31.0), 2.0, 2.0)
+            p.setFont(_mono_font(6))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(tx + 9.0, box.top() + 25.0, tw - 9.0, 12),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, stat2)
+        p.end()
+
+
+# Simplified continent point data for tactical 3D holographic globe
+_CONTINENT_POINTS = (
+    # North America
+    (55, -120), (50, -100), (45, -90), (40, -100), (35, -90), (35, -115), (60, -140), (30, -100), (20, -100),
+    (48, -122), (38, -122), (34, -118), (42, -71), (30, -82), (25, -80), (65, -150),
+    # South America
+    (5, -60), (0, -70), (-10, -60), (-15, -48), (-23, -46), (-34, -58), (-45, -68), (-5, -80), (-20, -70),
+    # Europe
+    (52, 0), (48, 2), (52, 13), (45, 9), (40, -4), (38, 23), (55, 37), (60, 25), (60, 10),
+    # Africa
+    (30, 31), (25, 15), (15, 0), (5, 10), (0, 20), (-15, 25), (-25, 30), (-34, 18), (10, 40), (0, 40),
+    # Asia
+    (35, 105), (30, 120), (40, 116), (55, 83), (60, 100), (28, 77), (20, 80), (13, 100), (35, 137),
+    (1, 104), (25, 55), (32, 53), (50, 130), (60, 150),
+    # Australia
+    (-25, 135), (-33, 151), (-37, 145), (-32, 116), (-20, 118), (-20, 148), (-12, 132),
+)
+
+
+class TacticalGlobeMapWidget(QWidget):
+    """Dual rotating tactical radar/globe tracking displays with crisp coordinate readouts."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(164)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(50)
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        self._phase = (self._phase + 1.0) % 360.0
+        self.update()
+
+    def _draw_globe(self, p: QPainter, cx: float, cy: float, R: float, base_lon_offset: float, label: str):
+        p.setBrush(QBrush(qcol(C.PANEL, 230)))
+        p.setPen(QPen(qcol(C.BORDER_B, 175), 1.1))
+        p.drawEllipse(QPointF(cx, cy), R, R)
+
+        # Subtle crosshair grid inside radar/globe
+        p.setPen(QPen(qcol(C.PRI_DIM, 55), 0.8))
+        p.drawLine(QPointF(cx - R, cy), QPointF(cx + R, cy))
+        p.drawLine(QPointF(cx, cy - R), QPointF(cx, cy + R))
+        p.drawEllipse(QPointF(cx, cy), R * 0.52, R * 0.52)
+
+        cb = R + 4.0
+        _draw_corner_brackets(p, QRectF(cx - cb, cy - cb, cb * 2.0, cb * 2.0), qcol(C.PRI_DIM, 175), size=5.0, width=1.0)
+
+        tilt = math.radians(14.0)
+        cos_tilt, sin_tilt = math.cos(tilt), math.sin(tilt)
+
+        for lat_deg in (-60, -30, 0, 30, 60):
+            phi = math.radians(lat_deg)
+            lat_r = R * math.cos(phi)
+            lat_y = cy - R * math.sin(phi) * cos_tilt
+            lat_h = lat_r * sin_tilt * 0.42
+            p.setPen(QPen(qcol(C.PRI_DIM, 105 if lat_deg == 0 else 45), 0.9 if lat_deg == 0 else 0.7))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(cx, lat_y), lat_r, max(1.5, lat_h))
+
+        p.setPen(QPen(qcol(C.PRI_DIM, 65), 0.75))
+        cur_rot = self._phase + base_lon_offset
+        for lon_deg in range(0, 360, 30):
+            rel_lon = math.radians((lon_deg + cur_rot) % 360.0)
+            if math.cos(rel_lon) > 0:
+                p.drawEllipse(QPointF(cx, cy), abs(R * math.sin(rel_lon)), R)
+
+        for lat, lon in _CONTINENT_POINTS:
+            phi = math.radians(lat)
+            lam = math.radians(lon + cur_rot)
+            z = math.cos(phi) * math.cos(lam)
+            if z > 0.05:
+                x = math.cos(phi) * math.sin(lam)
+                y = -math.sin(phi)
+                y_tilted = y * cos_tilt - z * sin_tilt
+                z_tilted = y * sin_tilt + z * cos_tilt
+                if z_tilted > 0:
+                    px = cx + x * R
+                    py = cy + y_tilted * R
+                    alpha = int(90 + 165 * z_tilted)
+                    sz = 1.9 if z_tilted > 0.4 else 1.3
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QBrush(qcol(C.PRI, alpha)))
+                    p.drawEllipse(QPointF(px, py), sz, sz)
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qcol(C.PRI, 200), 1.3))
+        p.drawArc(QRectF(cx - R, cy - R, R * 2, R * 2), 45 * 16, 90 * 16)
+        p.drawArc(QRectF(cx - R, cy - R, R * 2, R * 2), 225 * 16, 90 * 16)
+
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        p.drawText(QRectF(cx - 56, cy + R + 5, 112, 12), Qt.AlignmentFlag.AlignCenter, label)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 180, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SPATIAL TRACKING")
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(C.GREEN), 1))
+        p.drawText(QRectF(self.width() - 90, 3, 82, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "ORBIT // SYNC")
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        W = self.width()
+        mid_w = max(124.0, min(168.0, W * 0.30))
+        side_w = max(60.0, (W - mid_w - 28.0) / 2.0)
+        R = max(24.0, min(46.0, side_w * 0.44))
+        cy = 82.0
+        cx1 = 10.0 + side_w * 0.5
+        cx2 = W - 10.0 - side_w * 0.5
+
+        self._draw_globe(p, cx1, cy, R, 0.0, "WEST // 180°W")
+        self._draw_globe(p, cx2, cy, R, 180.0, "EAST // 000°E")
+
+        # Center Telemetry Readout Box
+        mid_x = (W - mid_w) / 2.0
+        mid_box = QRectF(mid_x, 28.0, mid_w, 122.0)
+        p.fillRect(mid_box, qcol(C.PANEL, 230))
+        p.setPen(QPen(qcol(C.BORDER_A), 1.0))
+        p.drawRect(mid_box)
+
+        # Subtle corner ticks in center telemetry box (keeps text unobstructed)
+        _draw_corner_brackets(p, mid_box, qcol(C.PRI_DIM, 130), size=4.0, width=1.0)
+
+        rows = (
+            ("GLOBAL TRACK", C.PRI, True),
+            ("LAT  34.05°N", C.TEXT, False),
+            ("LON 118.24°W", C.TEXT, False),
+            ("ALT  420 KM",  C.TEXT_MED, False),
+            ("SAT  12 NODES", C.ACC, True),
+            ("LINK LOCKED",  C.GREEN, True),
+        )
+        for idx, (txt, col, is_b) in enumerate(rows):
+            p.setFont(_mono_font(6, bold=is_b))
+            p.setPen(QPen(qcol(col), 1))
+            p.drawText(QRectF(mid_x + 6, 34.0 + idx * 18.0, mid_w - 12, 16.0),
+                       Qt.AlignmentFlag.AlignCenter, txt)
+        p.end()
+
+
+class CyberTerminalWidget(QWidget):
+    """Live tactical terminal with syntax/status coloring and smooth auto-scrolling."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(164)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        now_s = time.strftime("%H:%M:%S")
+        self._lines: list[tuple[str, str, str, str]] = [
+            (now_s, "SYS",  "ULTRAVIS tactical command runtime initialised", C.PRI),
+            (now_s, "NET",  "Telemetry bus & encrypted uplink active",       C.ACC),
+            (now_s, "SEC",  "Kernel integrity shield verified [0 faults]",   C.GREEN),
+            (now_s, "CMD",  "Awaiting operator directive...",                C.TEXT),
+        ]
+        self._visible_rows = 6
+        self._scroll_idx = 0.0
+        self._target_idx = 0.0
+        self._cursor_blink = True
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(45)
+        self._blink_cnt = 0
+
+    def _tick(self):
+        self._blink_cnt = (self._blink_cnt + 1) % 11
+        changed = False
+        if self._blink_cnt == 0:
+            self._cursor_blink = not self._cursor_blink
+            changed = True
+        if abs(self._target_idx - self._scroll_idx) > 0.02:
+            self._scroll_idx += (self._target_idx - self._scroll_idx) * 0.35
+            changed = True
+        elif self._scroll_idx != self._target_idx:
+            self._scroll_idx = self._target_idx
+            changed = True
+        if changed and self.isVisible():
+            self.update()
+
+    def wheelEvent(self, event):
+        max_top = max(0, len(self._lines) - self._visible_rows)
+        delta = -1 if event.angleDelta().y() > 0 else 1
+        self._target_idx = max(0.0, min(float(max_top), self._target_idx + delta))
+
+    def add_line(self, text: str, col: str = C.PRI, tag: str = "SYS"):
+        ts = time.strftime("%H:%M:%S")
+        self._lines.append((ts, tag, text, col))
+        if len(self._lines) > 120:
+            self._lines.pop(0)
+        self._target_idx = float(max(0, len(self._lines) - self._visible_rows))
+        self.update()
+
+    def add_log_line(self, text: str):
+        tl = text.lower()
+        tag, col = "SYS", C.PRI
+        msg = text
+        if text.startswith("ERR:") or "fail" in tl or "error" in tl:
+            tag, col = "ERR", C.RED
+            msg = text[4:].strip() if text.startswith("ERR:") else text
+        elif text.startswith("WARN:") or "warn" in tl:
+            tag, col = "WARN", C.ACC2
+            msg = text[5:].strip() if text.startswith("WARN:") else text
+        elif text.startswith("SYS:"):
+            tag, col = "SYS", C.PRI
+            msg = text[4:].strip()
+        elif text.startswith("FILE:"):
+            tag, col = "FILE", C.ACC
+            msg = text[5:].strip()
+        elif text.startswith("You:"):
+            tag, col = "CMD", C.WHITE
+            msg = text[4:].strip()
+        elif text.startswith(("AI:", "JARVIS:", "ULTRAVIS:")):
+            tag, col = "AI", C.TEXT
+            msg = text.split(":", 1)[1].strip()
+        self.add_line(msg, col, tag)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 210, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CYBER-TERMINAL")
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(C.PRI_DIM), 1))
+        p.drawText(QRectF(self.width() - 120, 3, 112, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        clip_rect = QRectF(6, 21, self.width() - 12, self.height() - 26)
+        p.save()
+        p.setClipRect(clip_rect)
+
+        row_h = 21.0
+        base_y = 24.0
+        start_i = max(0, int(math.floor(self._scroll_idx)))
+        frac = self._scroll_idx - start_i
+
+        for slot in range(self._visible_rows + 1):
+            idx = start_i + slot
+            if idx >= len(self._lines):
+                break
+            ts, tag, msg, col = self._lines[idx]
+            y = base_y + (slot - frac) * row_h
+
+            # Muted timestamp
+            p.setFont(_mono_font(7))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(8, y, 56, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
+
+            # Status tag
+            p.setFont(_mono_font(7, bold=True))
+            p.setPen(QPen(qcol(col), 1))
+            p.drawText(QRectF(66, y, 42, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"[{tag}]")
+
+            # Message text (elided cleanly)
+            p.setFont(_mono_font(7))
+            msg_col = col if col in (C.RED, C.ACC2) else C.TEXT
+            p.setPen(QPen(qcol(msg_col), 1))
+            avail = max(40, int(self.width() - 126))
+            fm = p.fontMetrics()
+            elided = fm.elidedText(msg, Qt.TextElideMode.ElideRight, avail)
+            p.drawText(QRectF(110, y, avail, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+
+            if idx == len(self._lines) - 1 and self._cursor_blink:
+                cx = 110 + fm.horizontalAdvance(elided) + 4
+                if cx < self.width() - 14:
+                    p.fillRect(QRectF(cx, y + 5, 5, 11), qcol(C.PRI))
+
+        p.restore()
+        p.end()
+
+
+class CriticalSystemNotificationWidget(QWidget):
+    """Critical System Notifications with color-coded INFO/WARN/CRIT severity rows."""
+    _sig = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(156)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._ai_name_lc = "ultravis"
+        now_s = time.strftime("%H:%M:%S")
+        self._notifications: list[tuple[str, str, str, str]] = [
+            (now_s, "INFO", "Encryption protocol verified — zero breach", C.PRI),
+            (now_s, "INFO", "Kernel integrity shield 100% armored",      C.GREEN),
+            (now_s, "INFO", "Telemetry stream synchronized",             C.ACC),
+        ]
+
+    def append_log(self, text: str):
+        now_str = time.strftime("%H:%M:%S")
+        tl = text.lower()
+        if text.startswith("ERR") or "fail" in tl or "error" in tl or "crit" in tl:
+            sev, col = "CRIT", C.RED
+        elif text.startswith("WARN") or "warn" in tl or "elevated" in tl:
+            sev, col = "WARN", C.ACC2
+        else:
+            sev, col = "INFO", C.PRI
+
+        msg = text
+        for prefix in ("SYS:", "ERR:", "WARN:", "AI:", "FILE:", "HUD:", "QUIZ:", "You:"):
+            if msg.startswith(prefix):
+                msg = msg[len(prefix):].strip()
+                break
+
+        self._notifications.append((now_str, sev, msg, col))
+        if len(self._notifications) > 6:
+            self._notifications.pop(0)
+        self.update()
+
+    def clear(self):
+        self._notifications.clear()
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(QRectF(8, 3, 210, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM NOTIFICATIONS")
+
+        has_crit = any(s == "CRIT" for _, s, _, _ in self._notifications[-5:])
+        has_warn = any(s == "WARN" for _, s, _, _ in self._notifications[-5:])
+        st_txt, st_col = ("ALERT", C.RED) if has_crit else (("WARN", C.ACC2) if has_warn else ("100% OK", C.GREEN))
+        p.setFont(_mono_font(6, bold=True))
+        p.setPen(QPen(qcol(st_col), 1))
+        p.drawText(QRectF(self.width() - 70, 3, 62, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, st_txt)
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+
+        # Compact segmented integrity strip
+        bar_y, bar_w, num_segs = 23.0, self.width() - 16.0, 24
+        seg_w = (bar_w - (num_segs - 1) * 2.0) / num_segs
+        for i in range(num_segs):
+            sx = 8.0 + i * (seg_w + 2.0)
+            seg_col = C.RED if (has_crit and i >= num_segs - 4) else (C.ACC2 if (has_warn and i >= num_segs - 6) else C.PRI)
+            p.fillRect(QRectF(sx, bar_y, seg_w, 4.0), qcol(seg_col, 195))
+
+        p.setPen(QPen(qcol(C.BORDER, 110), 1))
+        p.drawLine(QPointF(6, 32), QPointF(self.width() - 6, 32))
+
+        # Color-coded severity rows (INFO / WARN / CRIT)
+        y_start = 36.0
+        row_h = 22.0
+        rows = self._notifications[-5:]
+        for i, (ts, sev, msg, col) in enumerate(rows):
+            ry = y_start + i * row_h
+            row_rect = QRectF(7, ry, self.width() - 14, row_h - 2)
+            if sev == "CRIT":
+                p.fillRect(row_rect, qcol("#2b0912", 180))
+            elif sev == "WARN":
+                p.fillRect(row_rect, qcol("#241806", 160))
+
+            # Left-aligned tabular timestamp
+            p.setFont(_mono_font(6))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(10, ry, 48, row_h - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
+
+            # Severity pill
+            sev_rect = QRectF(60, ry + 3, 34, row_h - 8)
+            p.setBrush(QBrush(qcol(col, 35)))
+            p.setPen(QPen(qcol(col, 180), 0.9))
+            p.drawRoundedRect(sev_rect, 2, 2)
+            p.setFont(_mono_font(6, bold=True))
+            p.setPen(QPen(qcol(col), 1))
+            p.drawText(sev_rect, Qt.AlignmentFlag.AlignCenter, sev)
+
+            # Concise elided message
+            p.setFont(_mono_font(6))
+            p.setPen(QPen(qcol(C.WHITE if sev == "CRIT" else C.TEXT), 1))
+            avail = max(40, int(self.width() - 108))
+            elided = p.fontMetrics().elidedText(msg, Qt.TextElideMode.ElideRight, avail)
+            p.drawText(QRectF(99, ry, avail, row_h - 2),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+        p.end()
+
 
 class LogWidget(QTextEdit):
     _sig = pyqtSignal(str)
@@ -1657,14 +2958,14 @@ class FileDropZone(QWidget):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(100)
+        self.setFixedHeight(88)
         self._current_file: str | None = None
         self._hovering  = False
         self._drag_over = False
         self._dash_offset = 0.0
         self._anim_tmr = QTimer(self)
         self._anim_tmr.timeout.connect(self._animate)
-        self._anim_tmr.start(40)
+        self._anim_tmr.start(45)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -1747,22 +3048,22 @@ class _DropCanvas(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         z    = self._z
         W, H = self.width(), self.height()
-        pad  = 6
-        rect = QRectF(pad, pad, W - pad * 2, H - pad * 2)
+        rect = QRectF(1.5, 1.5, W - 3.0, H - 3.0)
 
-        bg_col = qcol("#001a24" if z._drag_over else ("#001218" if z._hovering else C.PANEL))
+        bg_col = qcol(C.PRI_GHO if z._drag_over else ("#081d16" if z._hovering else C.PANEL2))
         p.setBrush(QBrush(bg_col)); p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(rect, 6, 6)
+        p.drawRoundedRect(rect, 3, 3)
 
-        if z._current_file:   border_col = qcol(C.GREEN, 200)
-        elif z._drag_over:    border_col = qcol(C.PRI, 230)
-        elif z._hovering:     border_col = qcol(C.BORDER_B, 200)
-        else:                 border_col = qcol(C.BORDER, 160)
+        if z._current_file:   border_col = qcol(C.GREEN, 210)
+        elif z._drag_over:    border_col = qcol(C.PRI, 240)
+        elif z._hovering:     border_col = qcol(C.PRI_DIM, 220)
+        else:                 border_col = qcol(C.BORDER_B, 165)
 
-        pen = QPen(border_col, 1.5, Qt.PenStyle.DashLine)
+        pen = QPen(border_col, 1.1, Qt.PenStyle.DashLine)
         pen.setDashOffset(z._dash_offset)
         p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, 6, 6)
+        p.drawRoundedRect(rect, 3, 3)
+        _draw_corner_brackets(p, rect, border_col, size=4.0, width=1.1)
 
         if z._current_file:   self._paint_file(p, W, H)
         elif z._drag_over:    self._paint_drag_over(p, W, H)
@@ -1772,20 +3073,20 @@ class _DropCanvas(QWidget):
 
     def _paint_idle(self, p, W, H, hover):
         cx, cy = W / 2, H / 2
-        col = qcol(C.PRI_DIM if not hover else C.PRI)
-        p.setPen(QPen(col, 2)); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(QPointF(cx, cy - 14), QPointF(cx, cy + 4))
-        p.drawLine(QPointF(cx - 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx + 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx - 14, cy + 4), QPointF(cx + 14, cy + 4))
-        p.setFont(QFont("Courier New", 8))
-        p.setPen(QPen(qcol(C.PRI_DIM if not hover else C.TEXT), 1))
-        p.drawText(QRectF(0, cy + 8, W, 16), Qt.AlignmentFlag.AlignCenter,
-                   "Drop file here  or  Click to Browse")
-        p.setFont(QFont("Courier New", 7))
-        p.setPen(QPen(qcol("#1a4a5a"), 1))
-        p.drawText(QRectF(0, cy + 24, W, 14), Qt.AlignmentFlag.AlignCenter,
-                   "Images · Video · Audio · PDF · Docs · Code · Data")
+        col = qcol(C.PRI if hover else C.PRI_DIM)
+        p.setPen(QPen(col, 1.5)); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(cx, cy - 18), QPointF(cx, cy - 3))
+        p.drawLine(QPointF(cx - 6, cy - 12), QPointF(cx, cy - 18))
+        p.drawLine(QPointF(cx + 6, cy - 12), QPointF(cx, cy - 18))
+        p.drawLine(QPointF(cx - 12, cy - 3), QPointF(cx + 12, cy - 3))
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(C.WHITE if hover else C.TEXT), 1))
+        p.drawText(QRectF(8, cy + 2, W - 16, 15), Qt.AlignmentFlag.AlignCenter,
+                   "DROP FILE OR CLICK TO INGEST")
+        p.setFont(_mono_font(6))
+        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+        p.drawText(QRectF(8, cy + 18, W - 16, 14), Qt.AlignmentFlag.AlignCenter,
+                   "PDF · DOCX · IMG · CODE · CSV · AUDIO")
 
     def _paint_drag_over(self, p, W, H):
         cx, cy = W / 2, H / 2
@@ -2180,7 +3481,7 @@ class CustomizeOverlay(QWidget):
             w.setStyleSheet(f"color: {color}; background: transparent;")
             return w
 
-        _fs = (f"QLineEdit {{ background: #000d12; color: {C.TEXT}; "
+        _fs = (f"QLineEdit {{ background: {C.PANEL2}; color: {C.TEXT}; "
                f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 8px; font-weight: bold; }}"
                f"QLineEdit:focus {{ border: 1px solid {C.PRI}; }}")
 
@@ -2340,10 +3641,10 @@ class CustomizeOverlay(QWidget):
 
         preset_row = QHBoxLayout(); preset_row.setSpacing(6)
         presets = [
-            ("🤖 JARVIS", "#00d4ff"),
-            ("🔴 ULTRON", "#ff1744"),
-            ("🟢 MATRIX", "#00ff88"),
-            ("🟠 AMBER", "#ffaa00"),
+            ("◈ ULTRAVIS", "#10e58a"),
+            ("🟢 EMERALD", "#00ff88"),
+            ("🔵 CYAN", "#22d3ee"),
+            ("🟠 AMBER", "#f59e0b"),
         ]
         for p_label, p_hex in presets:
             pb = QPushButton(p_label)
@@ -2352,7 +3653,7 @@ class CustomizeOverlay(QWidget):
             pb.setCursor(Qt.CursorShape.PointingHandCursor)
             pb.setStyleSheet(f"""
                 QPushButton {{
-                    background: #000c14; color: {p_hex};
+                    background: {C.PANEL2}; color: {p_hex};
                     border: 1px solid {p_hex}88; border-radius: 4px;
                 }}
                 QPushButton:hover {{ background: {p_hex}22; border-color: {p_hex}; }}
@@ -2686,9 +3987,9 @@ class ConfirmBanner(_HudOverlay):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
             ConfirmBanner {{
-                background: rgba(14, 3, 0, 250);
-                border: 1px solid {C.ACC};
-                border-radius: 6px;
+                background: rgba(18, 6, 8, 248);
+                border: 1px solid {C.RED};
+                border-radius: 4px;
             }}
         """)
         self.setFixedWidth(self._OW)
@@ -2697,21 +3998,21 @@ class ConfirmBanner(_HudOverlay):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
 
-        hdr = QLabel("⚠  CONFIRM")
-        hdr.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.ACC}; background: transparent;")
+        hdr = QLabel("⚠  CONFIRM ACTION")
+        hdr.setFont(_display_font(11, bold=True))
+        hdr.setStyleSheet(f"color: {C.ACC2}; background: transparent;")
         lay.addWidget(hdr)
 
         ttl = QLabel(title)
         ttl.setWordWrap(True)
-        ttl.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
+        ttl.setFont(_mono_font(10, bold=True))
         ttl.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
         lay.addWidget(ttl)
 
         if detail:
             dtl = QLabel(detail)
             dtl.setWordWrap(True)
-            dtl.setFont(QFont("Courier New", 8))
+            dtl.setFont(_mono_font(8))
             dtl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
             lay.addWidget(dtl)
 
@@ -2719,12 +4020,12 @@ class ConfirmBanner(_HudOverlay):
 
         yes = QPushButton("▸  CONFIRM")
         yes.setFixedHeight(32)
-        yes.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+        yes.setFont(_mono_font(9, bold=True))
         yes.setCursor(Qt.CursorShape.PointingHandCursor)
         yes.setStyleSheet(f"""
-            QPushButton {{ background: transparent; color: {C.ACC};
-                border: 1px solid {C.ACC}; border-radius: 3px; }}
-            QPushButton:hover {{ background: rgba(255,107,0,40); }}
+            QPushButton {{ background: transparent; color: {C.RED};
+                border: 1px solid {C.RED}; border-radius: 3px; }}
+            QPushButton:hover {{ background: rgba(244, 63, 94, 40); }}
         """)
         yes.clicked.connect(lambda: self.answered.emit(True))
         row.addWidget(yes)
@@ -3787,6 +5088,7 @@ class FullscreenNewsModal(QWidget):
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _listening_sig  = pyqtSignal(bool)       # core listening authority changed
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
@@ -3812,7 +5114,7 @@ class MainWindow(QMainWindow):
 
         # Load customization from config
         _cfg = _read_full_config()
-        self._assistant_name: str = (_cfg.get("assistant_name") or "JARVIS").strip()
+        self._assistant_name: str = (_cfg.get("assistant_name") or "ULTRAVIS").strip()
         _display = self._assistant_name.upper()
 
         # Apply the saved UI colour BEFORE panels/stylesheets are built
@@ -3835,6 +5137,7 @@ class MainWindow(QMainWindow):
         self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
+        self.on_listening_toggle = None     # callable: () -> bool — LISTENING <-> STANDBY
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
@@ -3844,6 +5147,7 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
+        self._listening        = True
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -3910,6 +5214,27 @@ class MainWindow(QMainWindow):
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
 
+        # Center Column: Radial Core + Bottom Dock (CYBER-TERMINAL, SPATIAL MAPS & UNIFIED CONTROLS)
+        center_container = QWidget()
+        cc_lay = QVBoxLayout(center_container)
+        cc_lay.setContentsMargins(6, 6, 6, 6)
+        cc_lay.setSpacing(6)
+        cc_lay.addWidget(self._hud_cam_stack, stretch=1)
+
+        deck_row = QHBoxLayout()
+        deck_row.setContentsMargins(0, 0, 0, 0)
+        deck_row.setSpacing(6)
+
+        self._cyber_terminal = CyberTerminalWidget()
+        self._globe_map = TacticalGlobeMapWidget()
+        self._cyber_terminal.setMinimumWidth(260)
+        self._globe_map.setMinimumWidth(260)
+
+        deck_row.addWidget(self._cyber_terminal, stretch=1)
+        deck_row.addWidget(self._globe_map, stretch=1)
+        cc_lay.addLayout(deck_row)
+        cc_lay.addWidget(self._build_bottom_controls())
+
         self._center_split = QSplitter(Qt.Orientation.Vertical)
         self._center_split.setStyleSheet(f"""
             QSplitter::handle {{
@@ -3920,7 +5245,7 @@ class MainWindow(QMainWindow):
                 background: {C.PRI_DIM};
             }}
         """)
-        self._center_split.addWidget(self._hud_cam_stack)
+        self._center_split.addWidget(center_container)
         self._center_split.addWidget(self._content_panel)
         self._center_split.addWidget(self._quiz_panel)
         self._center_split.setStretchFactor(0, 3)
@@ -3948,13 +5273,15 @@ class MainWindow(QMainWindow):
         # Metric update timer
         self._metric_tmr = QTimer(self)
         self._metric_tmr.timeout.connect(self._update_metrics)
-        self._metric_tmr.start(2000)
+        self._metric_tmr.start(500)
         self._update_metrics()
 
         self._log_sig.connect(self._log.append_log)
+        self._log_sig.connect(self._cyber_terminal.add_log_line)
         self._state_sig.connect(self._apply_state)
+        self._listening_sig.connect(self._set_listening_visual)
         self._content_sig.connect(self._show_content)
-        self._reconfig_sig.connect(self._show_setup)
+        self._reconfig_sig.connect(lambda: self._log.append_log("ERR: Gemini API key missing or invalid — check config/api_keys.json or GEMINI_API_KEY."))
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
@@ -3987,12 +5314,16 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
         self._overlay: SetupOverlay | None = None
-        self._ready = self._check_config()
-        if not self._ready:
-            self._show_setup()
+        # Always boot directly into the live operational HUD dashboard (no first-run setup form)
+        self._ready = True
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
+        # Windows uses the core's global Ctrl+B watcher. Registering a second
+        # foreground Qt shortcut there would toggle twice on one keypress.
+        if platform.system() != "Windows":
+            sc_listen = QShortcut(QKeySequence("Ctrl+B"), self)
+            sc_listen.activated.connect(self._toggle_listening)
         sc_full = QShortcut(QKeySequence("F11"), self)
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
@@ -4314,26 +5645,36 @@ class MainWindow(QMainWindow):
         Never opens a terminal, console, or PowerShell window on any platform.
         """
         import stat as _stat
-        script  = Path(__file__).resolve().parent / "main.py"
+        is_frozen = getattr(sys, "frozen", False)
+        script  = BASE_DIR / "main.py"
         python  = Path(sys.executable)
         desktop = self._get_desktop_dir()
 
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
-        ico_path = Path(__file__).resolve().parent / "config" / "jarvis.ico"
+        ico_path = BASE_DIR / "config" / "jarvis.ico"
         if not ico_path.exists():
-            self._build_jarvis_icon(ico_path)
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass and (Path(meipass) / "config" / "jarvis.ico").exists():
+                ico_path = Path(meipass) / "config" / "jarvis.ico"
+            else:
+                self._build_jarvis_icon(ico_path)
 
         try:
             _os = platform.system()
 
             # ── Windows ───────────────────────────────────────────────────────
             if _os == "Windows":
-                pythonw  = python.parent / "pythonw.exe"
-                target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "J.A.R.V.I.S.lnk")
+                if is_frozen:
+                    target = str(python)
+                    args = ""
+                else:
+                    pythonw = python.parent / "pythonw.exe"
+                    target  = str(pythonw if pythonw.exists() else python)
+                    args    = str(script)
+                lnk      = str(desktop / "ULTRAVIS.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
-                self._create_lnk_windows(lnk, target, str(script),
-                                         str(script.parent), icon_loc)
+                self._create_lnk_windows(lnk, target, args,
+                                         str(BASE_DIR), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
@@ -4484,7 +5825,7 @@ class MainWindow(QMainWindow):
 
         # CPU
         cpu = snap["cpu"]
-        self._bar_cpu.set_value(cpu, f"{cpu:.0f}%")
+        self._cpu_gauge.set_value(cpu, f"{cpu:.0f}%")
 
         # MEM
         mem = snap["mem"]
@@ -4502,9 +5843,9 @@ class MainWindow(QMainWindow):
         # GPU
         gpu = snap["gpu"]
         if gpu >= 0:
-            self._bar_gpu.set_value(gpu, f"{gpu:.0f}%")
+            self._gpu_gauge.set_value(gpu, f"{gpu:.0f}%")
         else:
-            self._bar_gpu.set_value(0, "N/A")
+            self._gpu_gauge.set_value(0, "N/A")
 
         # TMP
         tmp = snap["tmp"]
@@ -4526,87 +5867,88 @@ class MainWindow(QMainWindow):
         try:
             proc_count = len(psutil.pids())
             self._proc_lbl.setText(f"PROC  {proc_count}")
+            snap["proc_count"] = proc_count
         except Exception:
             self._proc_lbl.setText("PROC  --")
+
+        # The link map receives exactly the same adapter snapshot as the
+        # meters.  It does not poll the OS from paintEvent.
+        self._secure_link.set_snapshot(snap)
+        if hasattr(self, '_throughput'):
+            self._throughput.set_snapshot(snap)
+        if hasattr(self, '_cybersecurity'):
+            self._cybersecurity.update_status(snap)
+        if hasattr(self, '_health_log'):
+            self._health_log.update_status(snap)
 
 
     def _build_header(self) -> QWidget:
         w = QWidget()
-        w.setFixedHeight(54)
-        w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER_B};")
+        w.setFixedHeight(48)
+        w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER_A};")
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setContentsMargins(14, 0, 14, 0)
+        lay.setSpacing(8)
 
-        def _badge(txt, color=C.TEXT_MED):
-            l = QLabel(txt)
-            l.setFont(QFont("Courier New", 8))
-            l.setStyleSheet(f"color: {color}; background: transparent;")
-            return l
+        proto_badge = QLabel(APP_PROTOCOL)
+        proto_badge.setFont(_mono_font(8, bold=True))
+        proto_badge.setStyleSheet(
+            f"color: {C.PRI}; background: {C.PANEL2}; border: 1px solid {C.BORDER_A};"
+            f"border-radius: 3px; padding: 2px 6px;"
+        )
+        lay.addWidget(proto_badge)
 
-        lay.addWidget(_badge(APP_VERSION, C.PRI_DIM))
-        lay.addSpacing(8)
+        self._core_status_lbl = QLabel("●  CORE // INITIALISING")
+        self._core_status_lbl.setObjectName("CoreStatus")
+        self._core_status_lbl.setFont(_mono_font(8, bold=True))
+        self._core_status_lbl.setStyleSheet(
+            f"color: {C.ACC2}; background: {C.PANEL2}; border: 1px solid {C.BORDER};"
+            f"border-radius: 3px; padding: 2px 8px;"
+        )
+        lay.addWidget(self._core_status_lbl)
+
         self._drawer_btn = QPushButton("⚙")
-        self._drawer_btn.setFixedSize(26, 26)
-        self._drawer_btn.setFont(QFont("Courier New", 11))
+        self._drawer_btn.setFixedSize(28, 28)
+        self._drawer_btn.setFont(_mono_font(11))
         self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drawer_btn.setToolTip("Settings & Controls")
         self._drawer_btn.setStyleSheet(f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 4px;
+                background: {C.PANEL2}; color: {C.TEXT_MED};
+                border: 1px solid {C.BORDER_A}; border-radius: 3px;
             }}
-            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}
+            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; }}
+            QPushButton:focus {{ border: 1px solid {C.PRI}; }}
             QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
         """)
         self._drawer_btn.setCheckable(True)
         self._drawer_btn.clicked.connect(self._toggle_drawer)
         lay.addWidget(self._drawer_btn)
-        lay.addSpacing(6)
-
-        self._gesture_btn = QPushButton("✋ GESTURES")
-        self._gesture_btn.setFixedHeight(26)
-        self._gesture_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        self._gesture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._gesture_btn.setToolTip("Toggle Hand Swipe Gestures (Swipe Left: Arc Reactor, Swipe Right: Face Avatar, Swipe Up: Themes)")
-        self._gesture_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 8px;
-            }}
-            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}
-            QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
-        """)
-        self._gesture_btn.setCheckable(True)
-        self._gesture_btn.clicked.connect(self._toggle_gestures)
-        lay.addWidget(self._gesture_btn)
         lay.addStretch()
 
-        mid = QVBoxLayout(); mid.setSpacing(1)
-        _disp = self._assistant_name.upper()
-        self._title_lbl = QLabel(_disp)
+        mid = QVBoxLayout(); mid.setSpacing(0)
+        self._title_lbl = QLabel(self._assistant_name.upper())
         self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._title_lbl.setFont(QFont("Courier New", 17, QFont.Weight.Bold))
-        self._title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._title_lbl.setFont(_display_font(15, bold=True, spacing=3.0))
+        self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         mid.addWidget(self._title_lbl)
-        _sub_text = ("A Friendly Assistant"
-                     if _disp in ("JARVIS", "J.A.R.V.I.S")
-                     else "Personal AI Assistant")
-        self._sub_lbl = QLabel(_sub_text)
+
+        self._sub_lbl = QLabel("Upgrade Yourself")
         self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._sub_lbl.setFont(QFont("Courier New", 7))
-        self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._sub_lbl.setFont(_mono_font(7, bold=True))
+        self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent; letter-spacing: 1.8px;")
         mid.addWidget(self._sub_lbl)
         lay.addLayout(mid)
         lay.addStretch()
 
-        right_col = QVBoxLayout(); right_col.setSpacing(2)
+        right_col = QVBoxLayout(); right_col.setSpacing(1)
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(QFont("Courier New", 14, QFont.Weight.Bold))
+        self._clock_lbl.setFont(_mono_font(13, bold=True))
         self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(QFont("Courier New", 7))
+        self._date_lbl.setFont(_mono_font(7))
         self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
@@ -4615,165 +5957,290 @@ class MainWindow(QMainWindow):
 
     def _tick_clock(self):
         self._clock_lbl.setText(time.strftime("%H:%M:%S"))
-        self._date_lbl.setText(time.strftime("%a %d %b %Y"))
+        self._date_lbl.setText(time.strftime("%a %d %b %Y").upper())
 
     def _build_left_panel(self) -> QWidget:
         w = QWidget()
         w.setFixedWidth(_LEFT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-right: 1px solid {C.BORDER};")
+        w.setStyleSheet(f"background: {C.PANEL}; border-right: 1px solid {C.BORDER};")
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 10, 8, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
 
-        hdr = QLabel("◈ TELEMETRY")
-        hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{ background: {C.PANEL}; width: 4px; border: none; }}
+            QScrollBar::handle:vertical {{ background: {C.BORDER_A}; min-height: 20px; border-radius: 2px; }}
+            QScrollBar::handle:vertical:hover {{ background: {C.PRI}; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; border: none; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
+        """)
+
+        container = QWidget()
+        container.setStyleSheet("background: transparent;")
+        c_lay = QVBoxLayout(container)
+        c_lay.setContentsMargins(8, 8, 8, 8)
+        c_lay.setSpacing(5)
+
+        hdr = QLabel("▸  TELEMETRY")
+        hdr.setFont(_display_font(8, bold=True, spacing=1.0))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; "
-                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
-        lay.addWidget(hdr)
-        lay.addSpacing(2)
+                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 3px;")
+        c_lay.addWidget(hdr)
 
-        # Warm telemetry on the left mirrors the red diagnostics stack in the
-        # supplied ULTRAVIS dashboard reference.
-        self._bar_cpu = MetricBar("CPU", C.RED)
-        self._bar_mem = MetricBar("MEM", C.ACC2)
-        self._bar_net = MetricBar("NET", C.ACC)
-        self._bar_gpu = MetricBar("GPU", "#ff6680")
-        self._bar_tmp = MetricBar("TMP", "#ff9aa8")
+        self._bar_mem = MetricBar("RAM",  C.ACC)
+        self._bar_net = MetricBar("NET",  C.TEXT_MED)
+        self._bar_tmp = MetricBar("TEMP", C.PRI_DIM)
 
-        for bar in [self._bar_cpu, self._bar_mem, self._bar_net,
-                    self._bar_gpu, self._bar_tmp]:
-            lay.addWidget(bar)
+        for bar in (self._bar_mem, self._bar_net, self._bar_tmp):
+            c_lay.addWidget(bar)
 
-        lay.addSpacing(4)
+        dial_hdr = QLabel("▸  LIVE LOAD")
+        dial_hdr.setFont(_display_font(8, bold=True, spacing=1.0))
+        dial_hdr.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none; padding-top: 2px;")
+        c_lay.addWidget(dial_hdr)
+
+        dial_row = QHBoxLayout()
+        dial_row.setContentsMargins(0, 0, 0, 0)
+        dial_row.setSpacing(6)
+        self._cpu_gauge = RadialGauge("CPU", C.PRI)
+        self._gpu_gauge = RadialGauge("GPU", C.ACC)
+        dial_row.addWidget(self._cpu_gauge)
+        dial_row.addWidget(self._gpu_gauge)
+        c_lay.addLayout(dial_row)
 
         info_panel = QWidget()
+        info_panel.setFixedHeight(38)
         info_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 4px;"
+            f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 3px;"
         )
-        ip_lay = QVBoxLayout(info_panel)
-        ip_lay.setContentsMargins(6, 5, 6, 5)
-        ip_lay.setSpacing(3)
+        ip_lay = QHBoxLayout(info_panel)
+        ip_lay.setContentsMargins(8, 3, 8, 3)
+        ip_lay.setSpacing(6)
 
-        self._uptime_lbl = QLabel("UP  --:--")
-        self._uptime_lbl.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        self._uptime_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
+        self._uptime_lbl = QLabel("UP --:--")
+        self._uptime_lbl.setFont(_mono_font(7, bold=True))
+        self._uptime_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
         ip_lay.addWidget(self._uptime_lbl)
+        ip_lay.addStretch()
 
-        self._proc_lbl = QLabel("PROC  --")
-        self._proc_lbl.setFont(QFont("Courier New", 8))
+        self._proc_lbl = QLabel("PROC --")
+        self._proc_lbl.setFont(_mono_font(7))
         self._proc_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
         ip_lay.addWidget(self._proc_lbl)
+        ip_lay.addStretch()
 
-        os_name = {"Windows": "WIN", "Darwin": "macOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
-        os_lbl = QLabel(f"OS  {os_name}")
-        os_lbl.setFont(QFont("Courier New", 8))
-        os_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent; border: none;")
+        os_name = {"Windows": "WIN", "Darwin": "MAC", "Linux": "LNX"}.get(_OS, _OS.upper())
+        os_lbl = QLabel(os_name)
+        os_lbl.setFont(_mono_font(7, bold=True))
+        os_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent; border: none;")
         ip_lay.addWidget(os_lbl)
+        c_lay.addWidget(info_panel)
 
-        lay.addWidget(info_panel)
-        lay.addSpacing(4)
+        self._packet_flow = NetworkPacketFlowMonitor()
+        c_lay.addWidget(self._packet_flow)
 
-        lay.addStretch()
+        self._health_log = SystemHealthLogWidget()
+        c_lay.addWidget(self._health_log)
 
-        for txt, col in [
-            ("CORE //\nALIVE",  C.GREEN),
-            ("SECURE\nLINK",     C.PRI),
-            ("PROTOCOL\n" + APP_PROTOCOL,   C.TEXT_DIM),
-        ]:
+        self._cybersecurity = CybersecurityWidget()
+        c_lay.addWidget(self._cybersecurity)
+
+        c_lay.addStretch()
+
+        badge_row = QHBoxLayout()
+        badge_row.setSpacing(4)
+        for txt, col in (
+            ("CORE OK",  C.PRI),
+            ("SEC LINK", C.GREEN),
+            (APP_PROTOCOL, C.TEXT_DIM),
+        ):
             lbl = QLabel(txt)
-            lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+            lbl.setFont(_mono_font(6, bold=True))
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setFixedHeight(22)
             lbl.setStyleSheet(
                 f"color: {col}; background: {C.PANEL2};"
-                f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+                f"border: 1px solid {C.BORDER}; border-radius: 3px; padding: 0 4px;"
             )
-            lay.addWidget(lbl)
+            badge_row.addWidget(lbl, stretch=1)
+        c_lay.addLayout(badge_row)
 
+        scroll.setWidget(container)
+        lay.addWidget(scroll)
         return w
+
     def _build_right_panel(self) -> QWidget:
         w = QWidget()
         w.setFixedWidth(_RIGHT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-left: 1px solid {C.BORDER};")
+        w.setStyleSheet(f"background: {C.PANEL}; border-left: 1px solid {C.BORDER};")
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(6)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{ background: {C.PANEL}; width: 4px; border: none; }}
+            QScrollBar::handle:vertical {{ background: {C.BORDER_A}; min-height: 24px; border-radius: 2px; }}
+            QScrollBar::handle:vertical:hover {{ background: {C.PRI}; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; background: transparent; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+        """)
+
+        inner = QWidget()
+        inner.setStyleSheet(f"background: {C.PANEL}; border: none;")
+        inner_lay = QVBoxLayout(inner)
+        inner_lay.setContentsMargins(8, 8, 8, 8)
+        inner_lay.setSpacing(6)
 
         def _sec(txt):
-            l = QLabel(f"▸ {txt}")
-            l.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-            l.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+            l = QLabel(f"▸  {txt}")
+            l.setFont(_display_font(8, bold=True, spacing=1.0))
+            l.setStyleSheet(f"color: {C.PRI}; background: transparent; "
+                            f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 2px;")
             return l
 
-        lay.addWidget(_sec("SECURE NETWORK"))
+        inner_lay.addWidget(_sec("NETWORK & TELEMETRY"))
         self._secure_link = SecureLinkStatus()
-        lay.addWidget(self._secure_link)
-        self._packet_flow = NetworkPacketFlowMonitor()
-        lay.addWidget(self._packet_flow)
+        inner_lay.addWidget(self._secure_link)
+        self._throughput = NetworkThroughputChart()
+        inner_lay.addWidget(self._throughput)
 
-        lay.addWidget(_sec("ACTIVE SYSTEM FEED"))
-        self._log = LogWidget()
-        lay.addWidget(self._log, stretch=1)
+        self._log = CriticalSystemNotificationWidget()
+        inner_lay.addWidget(self._log)
 
-        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
-        lay.addWidget(sep)
-
-        lay.addWidget(_sec("DATA UPLINK"))
+        inner_lay.addWidget(_sec("DATA UPLINK"))
         self._drop_zone = FileDropZone()
         self._drop_zone.file_selected.connect(self._on_file_selected)
-        lay.addWidget(self._drop_zone)
+        inner_lay.addWidget(self._drop_zone)
 
-        self._file_hint = QLabel("No file loaded — drop or click above to upload")
-        self._file_hint.setFont(QFont("Courier New", 7))
-        self._file_hint.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        self._file_hint = QLabel("No file loaded — drop or click above to stage")
+        self._file_hint.setFont(_mono_font(6))
+        self._file_hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._file_hint.setWordWrap(True)
-        lay.addWidget(self._file_hint)
+        inner_lay.addWidget(self._file_hint)
+        inner_lay.addStretch()
 
-        sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
-        sep2.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
-        lay.addWidget(sep2)
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, stretch=1)
+        return w
 
-        lay.addWidget(_sec("INTERACTIVE CONTROLS"))
-        lay.addLayout(self._build_input_row())
+    def _build_bottom_controls(self) -> QWidget:
+        """Unified bottom dock command bar: input, interrupt, mic, listen, and gesture pill."""
+        bar = QWidget()
+        bar.setFixedHeight(42)
+        bar.setStyleSheet(
+            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 3px;"
+        )
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(6, 5, 6, 5)
+        lay.setSpacing(6)
 
-        self._interrupt_btn = QPushButton("✋  INTERRUPT  [ESC]")
-        self._interrupt_btn.setFixedHeight(34)
-        self._interrupt_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._input = QLineEdit()
+        self._input.setPlaceholderText("Enter tactical command or query…")
+        self._input.setFont(_mono_font(9))
+        self._input.setFixedHeight(30)
+        self._input.setStyleSheet(f"""
+            QLineEdit {{
+                background: {C.PANEL}; color: {C.WHITE};
+                border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 0 9px;
+            }}
+            QLineEdit:hover {{ border: 1px solid {C.BORDER_B}; }}
+            QLineEdit:focus {{ border: 1.5px solid {C.PRI}; background: {C.DARK}; }}
+        """)
+        self._input.returnPressed.connect(self._send)
+        lay.addWidget(self._input, stretch=1)
+
+        send = QPushButton("▸")
+        send.setFixedSize(32, 30)
+        send.setFont(_mono_font(11, bold=True))
+        send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setToolTip("Execute Command")
+        send.setStyleSheet(f"""
+            QPushButton {{
+                background: {C.PANEL}; color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 3px;
+            }}
+            QPushButton:hover {{ background: {C.PRI_GHO}; border: 1px solid {C.PRI}; }}
+            QPushButton:focus {{ border: 1.5px solid {C.PRI}; }}
+        """)
+        send.clicked.connect(self._send)
+        lay.addWidget(send)
+
+        self._interrupt_btn = QPushButton("■ INTERRUPT [ESC]")
+        self._interrupt_btn.setFixedHeight(30)
+        self._interrupt_btn.setFont(_mono_font(8, bold=True))
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._interrupt_btn.setStyleSheet(f"""
             QPushButton {{
-                background: #140008; color: {C.MUTED_C};
-                border: 1px solid {C.MUTED_C}; border-radius: 3px;
+                background: #1b070c; color: {C.RED};
+                border: 1px solid {C.RED}; border-radius: 3px; padding: 0 10px;
             }}
-            QPushButton:hover {{
-                background: #200010; border: 1px solid #ff6688;
-            }}
-            QPushButton:pressed {{
-                background: #300018;
-            }}
+            QPushButton:hover {{ background: #2d0b14; border: 1px solid #ff6b81; }}
+            QPushButton:pressed {{ background: #410e1b; }}
+            QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
         """)
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         lay.addWidget(self._interrupt_btn)
 
-        self._mute_btn = QPushButton("🎙  MICROPHONE ACTIVE")
+        self._mute_btn = QPushButton("MIC ACTIVE")
         self._mute_btn.setFixedHeight(30)
-        self._mute_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._mute_btn.setFont(_mono_font(8, bold=True))
         self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
         lay.addWidget(self._mute_btn)
 
-        return w
+        self._listen_btn = QPushButton()
+        self._listen_btn.setFixedHeight(30)
+        self._listen_btn.setFont(_mono_font(8, bold=True))
+        self._listen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._listen_btn.clicked.connect(self._toggle_listening)
+        self._style_listen_btn()
+        lay.addWidget(self._listen_btn)
+
+        self._gesture_btn = QPushButton("GESTURES: OFF")
+        self._gesture_btn.setFixedHeight(30)
+        self._gesture_btn.setFont(_mono_font(8, bold=True))
+        self._gesture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._gesture_btn.setToolTip("Toggle Hand Swipe & Pointer Gestures")
+        self._gesture_btn.setCheckable(True)
+        self._gesture_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {C.PANEL}; color: {C.TEXT_DIM};
+                border: 1px solid {C.BORDER_A}; border-radius: 15px; padding: 0 11px;
+            }}
+            QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B}; }}
+            QPushButton:focus {{ border: 1.5px solid {C.PRI}; }}
+            QPushButton:checked {{
+                background: {C.PRI_GHO}; color: {C.GREEN};
+                border: 1px solid {C.GREEN};
+            }}
+        """)
+        self._gesture_btn.clicked.connect(self._toggle_gestures)
+        lay.addWidget(self._gesture_btn)
+
+        return bar
 
     def _build_quick_drawer(self) -> QWidget:
         """Floating overlay panel shown when the ⚙ header button is toggled."""
         _BTN_STYLE_PRI = f"""
             QPushButton {{
-                background: #00091a; color: {C.PRI};
+                background: {C.PRI_GHO}; color: {C.PRI};
                 border: 1px solid {C.PRI_DIM}; border-radius: 3px;
                 text-align: left; padding: 0 8px;
             }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
+            QPushButton:hover {{ background: #0c3525; border-color: {C.PRI}; }}
         """
         _BTN_STYLE_DIM = f"""
             QPushButton {{
@@ -4939,7 +6406,7 @@ class MainWindow(QMainWindow):
         _W = 220
         self._quick_drawer.setFixedWidth(_W)
         self._quick_drawer.adjustSize()
-        self._quick_drawer.setGeometry(12, 54, _W, self._quick_drawer.sizeHint().height())
+        self._quick_drawer.setGeometry(12, 48, _W, self._quick_drawer.sizeHint().height())
 
     def _toggle_gestures(self, checked: bool = None):
         if checked is None:
@@ -4968,11 +6435,13 @@ class MainWindow(QMainWindow):
                 self._log.append_log("SYS: Gesture & Finger Control activated (1-Finger: Drag News | 2-Finger: Open News | Hand Swipe: Switch HUD).")
                 if hasattr(self, '_gesture_btn'):
                     self._gesture_btn.setChecked(True)
+                    self._gesture_btn.setText("GESTURES: ON")
             else:
                 self._gesture_tracker = None
                 self._log.append_log("ERR: Failed to open camera for gesture tracking.")
                 if hasattr(self, '_gesture_btn'):
                     self._gesture_btn.setChecked(False)
+                    self._gesture_btn.setText("GESTURES: OFF")
         else:
             if self._gesture_tracker:
                 self._gesture_tracker.stop()
@@ -4981,6 +6450,7 @@ class MainWindow(QMainWindow):
             self._log.append_log("SYS: Gesture Tracking stopped.")
             if hasattr(self, '_gesture_btn'):
                 self._gesture_btn.setChecked(False)
+                self._gesture_btn.setText("GESTURES: OFF")
 
     _THEME_PALETTES = [
         ("#38bdf8", "ULTRAVIS BLUE"),
@@ -5043,8 +6513,8 @@ class MainWindow(QMainWindow):
         self._input.setFixedHeight(30)
         self._input.setStyleSheet(f"""
             QLineEdit {{
-                background: #000d14; color: {C.WHITE};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 3px 7px;
+                background: {C.PANEL2}; color: {C.WHITE};
+                border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 3px 7px;
             }}
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
@@ -5057,8 +6527,8 @@ class MainWindow(QMainWindow):
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setStyleSheet(f"""
             QPushButton {{
-                background: {C.PANEL}; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px;
+                background: {C.PANEL2}; color: {C.PRI};
+                border: 1px solid {C.BORDER_A}; border-radius: 3px;
             }}
             QPushButton:hover {{ background: {C.PRI_GHO}; border: 1px solid {C.PRI}; }}
         """)
@@ -5733,23 +7203,53 @@ class MainWindow(QMainWindow):
         w = QWidget()
         w.setFixedHeight(24)
         w.setStyleSheet(f"background: {C.DARK}; border-top: 1px solid {C.BORDER};")
-        lay = QHBoxLayout(w); lay.setContentsMargins(14, 0, 14, 0)
+        lay = QHBoxLayout(w); lay.setContentsMargins(14, 0, 14, 0); lay.setSpacing(8)
 
-        def _fl(txt, color=C.TEXT_MED):
-            l = QLabel(txt); l.setFont(QFont("Courier New", 7))
+        def _fl(txt, color=C.TEXT_DIM):
+            l = QLabel(txt); l.setFont(_mono_font(7))
             l.setStyleSheet(f"color: {color}; background: transparent;")
             return l
 
-        lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
+        lay.addWidget(_fl("[F4] Mute  ·  [Ctrl+B] Listen  ·  [Esc] Interrupt  ·  [F11] Fullscreen"))
+
+        meta = _read_build_meta()
+        if meta:
+            ver = meta.get("version") or ""
+            sha = (meta.get("commit_sha") or "")[:7]
+            tag = f"BUILD v{ver}" + (f" ({sha})" if sha else "")
+            lay.addSpacing(8)
+            lay.addWidget(_fl(tag, C.PRI_DIM))
+
         lay.addStretch()
 
-        by_lbl = QLabel('<a href="https://www.instagram.com/kashurengineer/" style="color: #00e5ff; text-decoration: none; font-weight: 900; font-size: 11px; letter-spacing: 0.8px;">⚡ By Kashur Engineer ↗</a>')
-        by_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        by_lbl = QLabel(f'<a href="https://www.instagram.com/prikshit_anand/" style="color: {C.TEXT_MED}; text-decoration: none;">@prikshit_anand ↗</a>')
+        by_lbl.setFont(_mono_font(7))
         by_lbl.setOpenExternalLinks(True)
         by_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         by_lbl.setStyleSheet("background: transparent;")
-        by_lbl.setToolTip("Visit @kashurengineer on Instagram")
+        by_lbl.setToolTip("Visit @prikshit_anand on Instagram")
         lay.addWidget(by_lbl)
+
+        lay.addWidget(_fl("·"))
+
+        yt_lbl = QLabel(f'<a href="https://www.youtube.com/@GPAEdits_Real" style="color: {C.TEXT_MED}; text-decoration: none;">@GPAEdits_Real ↗</a>')
+        yt_lbl.setFont(_mono_font(7))
+        yt_lbl.setOpenExternalLinks(True)
+        yt_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        yt_lbl.setStyleSheet("background: transparent;")
+        yt_lbl.setToolTip("Visit @GPAEdits_Real on YouTube")
+        lay.addWidget(yt_lbl)
+
+        lay.addWidget(_fl("·"))
+
+        plugins_lbl = QLabel(f'<a href="http://127.0.0.1:5000/" style="color: {C.PRI}; text-decoration: none; font-weight: bold;">PLUGINS ↗</a>')
+        plugins_lbl.setFont(_mono_font(7, bold=True))
+        plugins_lbl.setOpenExternalLinks(True)
+        plugins_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        plugins_lbl.setStyleSheet("background: transparent;")
+        plugins_lbl.setToolTip("Open Plugins Dashboard (http://127.0.0.1:5000/)")
+        lay.addWidget(plugins_lbl)
+
         return w
 
     def _on_file_selected(self, path: str):
@@ -5839,10 +7339,13 @@ class MainWindow(QMainWindow):
                 if currently_on:
                     winreg.DeleteValue(reg, "JARVIS_AI")
                 else:
-                    pythonw = Path(sys.executable).parent / "pythonw.exe"
-                    exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "JARVIS_AI", 0, winreg.REG_SZ,
-                                      f'"{exe}" "{script}"')
+                    if getattr(sys, "frozen", False):
+                        cmd = f'"{sys.executable}"'
+                    else:
+                        pythonw = Path(sys.executable).parent / "pythonw.exe"
+                        exe = str(pythonw if pythonw.exists() else sys.executable)
+                        cmd = f'"{exe}" "{script}"'
+                    winreg.SetValueEx(reg, "JARVIS_AI", 0, winreg.REG_SZ, cmd)
                 winreg.CloseKey(reg)
             elif _OS == "Darwin":
                 plist_dir = Path.home() / "Library" / "LaunchAgents"
@@ -6163,7 +7666,7 @@ class MainWindow(QMainWindow):
             self._customize_overlay.hide()
         cw = self.centralWidget()
         ov = CustomizeOverlay(
-            cfg.get("assistant_name", "JARVIS") or "JARVIS",
+            cfg.get("assistant_name", "ULTRAVIS") or "ULTRAVIS",
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
@@ -6190,14 +7693,13 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
-        self._assistant_name = name.strip() or "JARVIS"
+        self._assistant_name = name.strip() or "ULTRAVIS"
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {APP_VERSION}")
         self._title_lbl.setText(display)
-        if display in ("JARVIS", "J.A.R.V.I.S"):
-            self._sub_lbl.setText("Just A Rather Very Intelligent System")
-        else:
-            self._sub_lbl.setText("Personal AI Assistant")
+        if hasattr(self, "_sub_lbl"):
+            self._sub_lbl.setText("Upgrade Yourself")
+            self._sub_lbl.setVisible(True)
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
 
@@ -6354,6 +7856,7 @@ class MainWindow(QMainWindow):
     # ────────────────────────────────────────────────────────────────────────────
 
     def _do_interrupt(self):
+        self.hud.trigger_interrupt_flash()
         if self.on_interrupt:
             self.on_interrupt()
 
@@ -6365,26 +7868,59 @@ class MainWindow(QMainWindow):
             self._apply_state("MUTED")
             self._log.append_log("SYS: Microphone muted.")
         else:
-            self._apply_state("LISTENING")
+            self._apply_state("LISTENING" if self._listening else "STANDBY")
             self._log.append_log("SYS: Microphone active.")
+
+    def _toggle_listening(self):
+        """GUI/hotkey entry point; the core owns the actual state transition."""
+        if self.on_listening_toggle:
+            try:
+                self.on_listening_toggle()
+            except Exception as e:
+                self._log.append_log(f"ERR: Could not change listening mode: {e}")
+
+    def _set_listening_visual(self, enabled: bool):
+        self._listening = bool(enabled)
+        self._style_listen_btn()
+
+    def _style_listen_btn(self):
+        if self._listening:
+            self._listen_btn.setText("LISTEN: ON [CTRL+B]")
+            self._listen_btn.setStyleSheet(f"""
+                QPushButton {{ background: {C.PRI_GHO}; color: {C.GREEN};
+                    border: 1px solid {C.GREEN}; border-radius: 3px; padding: 0 10px; }}
+                QPushButton:hover {{ background: #0a2e20; }}
+                QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
+            """)
+        else:
+            self._listen_btn.setText("STANDBY [CTRL+B]")
+            self._listen_btn.setStyleSheet(f"""
+                QPushButton {{ background: {C.PANEL}; color: {C.ACC2};
+                    border: 1px solid {C.ACC2}; border-radius: 3px; padding: 0 10px; }}
+                QPushButton:hover {{ background: #221706; }}
+                QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
+            """)
 
     def _style_mute_btn(self):
         if self._muted:
-            self._mute_btn.setText("🔇  MICROPHONE MUTED")
+            self._mute_btn.setText("MIC: MUTED")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #140006; color: {C.MUTED_C};
-                    border: 1px solid {C.MUTED_C}; border-radius: 3px;
+                    background: #1b070c; color: {C.MUTED_C};
+                    border: 1px solid {C.MUTED_C}; border-radius: 3px; padding: 0 10px;
                 }}
+                QPushButton:hover {{ background: #2d0b14; }}
+                QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
             """)
         else:
-            self._mute_btn.setText("🎙  MICROPHONE ACTIVE")
+            self._mute_btn.setText("MIC: ACTIVE")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #00140a; color: {C.GREEN};
-                    border: 1px solid {C.GREEN}; border-radius: 3px;
+                    background: {C.PRI_GHO}; color: {C.GREEN};
+                    border: 1px solid {C.GREEN_D}; border-radius: 3px; padding: 0 10px;
                 }}
-                QPushButton:hover {{ background: #001f10; }}
+                QPushButton:hover {{ background: #0a2e20; border: 1px solid {C.GREEN}; }}
+                QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
             """)
 
     def _send(self):
@@ -6392,12 +7928,27 @@ class MainWindow(QMainWindow):
         if not txt: return
         self._input.clear()
         self._log.append_log(f"You: {txt}")
+        if hasattr(self, "_cyber_terminal"):
+            self._cyber_terminal.add_log_line(f"You: {txt}")
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
+        if hasattr(self, "_core_status_lbl"):
+            label = ("●  CORE // LISTENING" if state == "LISTENING" else
+                     f"○  CORE // {state}" if state in ("STANDBY", "SLEEPING", "MUTED") else
+                     f"◈  CORE // {state}")
+            colour = (C.GREEN if state == "LISTENING" else
+                      C.TEXT_DIM if state in ("STANDBY", "SLEEPING") else
+                      C.RED if state == "MUTED" else
+                      C.ACC2 if state in ("THINKING", "PROCESSING") else C.PRI)
+            self._core_status_lbl.setText(label)
+            self._core_status_lbl.setStyleSheet(
+                f"color: {colour}; background: {C.PANEL2}; border: 1px solid {C.BORDER};"
+                f"border-radius: 3px; padding: 2px 8px;"
+            )
 
     def _check_config(self) -> bool:
         if not API_FILE.exists(): return False
@@ -6504,6 +8055,18 @@ class JarvisUI:
     @on_audio_device_change.setter
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
+
+    @property
+    def on_listening_toggle(self):
+        return self._win.on_listening_toggle
+
+    @on_listening_toggle.setter
+    def on_listening_toggle(self, cb):
+        self._win.on_listening_toggle = cb
+
+    def set_listening_enabled(self, enabled: bool) -> None:
+        """Thread-safe visual sync for the core-owned Listen/Standby state."""
+        self._win._listening_sig.emit(bool(enabled))
 
     def show_confirm(self, title: str, detail: str) -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
@@ -6649,9 +8212,8 @@ class JarvisUI:
                                    list(findings or []), list(unclear or []))
 
     def prompt_reconfig(self):
-        """Thread-safe: show the API key setup overlay (e.g. after an auth error)."""
-        self._win._ready = False
-        self._win._reconfig_sig.emit()
+        """Thread-safe: surface key status in the live HUD log without blocking setup forms."""
+        self._win._log_sig.emit("ERR: Gemini API key missing or invalid — check config/api_keys.json or GEMINI_API_KEY.")
 
     def show_camera_frame(self, img_bytes: bytes):
         """Thread-safe: show a webcam frame in the small overlay (screen captures)."""

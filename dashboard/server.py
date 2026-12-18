@@ -15,6 +15,7 @@ import re
 import secrets
 import socket
 import string
+import sys
 import time
 from pathlib import Path
 
@@ -35,8 +36,13 @@ try:
 except Exception:
     pass
 
-BASE_DIR    = Path(__file__).resolve().parent.parent
-STATIC_DIR  = Path(__file__).parent / "static"
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).parent
+    _STATIC_CANDIDATE = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "dashboard" / "static"
+    STATIC_DIR = _STATIC_CANDIDATE if _STATIC_CANDIDATE.exists() else (BASE_DIR / "dashboard" / "static")
+else:
+    BASE_DIR    = Path(__file__).resolve().parent.parent
+    STATIC_DIR  = Path(__file__).parent / "static"
 PORT        = 8000
 MAX_UPLOAD_MB = 500
 
