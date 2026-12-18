@@ -25,6 +25,7 @@ __pycache__/
 *.so
 build/
 dist/
+Output/
 *.egg-info/
 .eggs/
 

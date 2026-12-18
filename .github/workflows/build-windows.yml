@@ -1,0 +1,170 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 1.0.0)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as prerelease (tag builds only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  PYTHONIOENCODING: utf-8
+  ULTRAVIS_RELEASE_SOURCE: ${{ github.repository }}
+
+jobs:
+  build-windows:
+    name: Build Windows setup.exe & Portable ZIP
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rawVer = "${{ inputs.version }}".Trim()
+          if (-not $rawVer) {
+            if ("${{ github.ref }}" -like "refs/tags/v*") {
+              $rawVer = "${{ github.ref_name }}".TrimStart("v", "V")
+            } else {
+              $rawVer = "0.1.0-dev.${{ github.run_number }}"
+            }
+          } else {
+            $rawVer = $rawVer.TrimStart("v", "V")
+          }
+          "ULTRAVIS_VERSION=$rawVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved ULTRAVIS_VERSION=$rawVer"
+
+      - name: Install Python dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Verify assets & generate build metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python packaging/verify_assets.py
+          python packaging/build_meta.py `
+            --version "$($env:ULTRAVIS_VERSION)" `
+            --sha "${{ github.sha }}" `
+            --run-id "${{ github.run_id }}" `
+            --release-source "$($env:ULTRAVIS_RELEASE_SOURCE)" `
+            --ref-name "${{ github.ref_name }}" `
+            --output "build-meta.json" `
+            --strict
+
+      - name: Build standalone Windows bundle with PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pyinstaller --noconfirm --clean packaging/ultravis.spec
+          python packaging/stage_dist.py
+
+      - name: Smoke-test standalone executable launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Resolve-Path "dist/ULTRAVIS/ULTRAVIS.exe"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $proc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+          if ($proc.HasExited) {
+            Write-Error "ULTRAVIS.exe exited prematurely with code $($proc.ExitCode)"
+            exit 1
+          }
+          Stop-Process -Id $proc.Id -Force
+          Write-Host "Smoke test passed."
+
+      - name: Compile installer.iss with Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $isccCandidates = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $iscc = $isccCandidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found; installing via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+
+          & $iscc "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "Output/setup.exe")) {
+            Write-Error "Expected Output/setup.exe was not generated."
+            exit 1
+          }
+
+      - name: Package separate Portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:ULTRAVIS_VERSION
+          New-Item -ItemType Directory -Force -Path "Output" | Out-Null
+          $portableZip = "Output/ULTRAVIS-Portable-$ver-win64.zip"
+          Compress-Archive -Path "dist/ULTRAVIS/*" -DestinationPath $portableZip -CompressionLevel Optimal -Force
+          if (-not (Test-Path $portableZip)) {
+            Write-Error "Expected $portableZip was not generated."
+            exit 1
+          }
+
+      - name: Upload setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-exe-${{ env.ULTRAVIS_VERSION }}
+          path: Output/setup.exe
+          if-no-files-found: error
+
+      - name: Upload portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ULTRAVIS-Portable-${{ env.ULTRAVIS_VERSION }}-win64
+          path: Output/ULTRAVIS-Portable-*-win64.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ULTRAVIS ${{ github.ref_name }}
+          prerelease: ${{ inputs.prerelease == true }}
+          generate_release_notes: true
+          files: |
+            Output/setup.exe
+            Output/ULTRAVIS-Portable-${{ env.ULTRAVIS_VERSION }}-win64.zip
+            build-meta.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
