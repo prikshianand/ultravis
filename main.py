@@ -2355,11 +2355,11 @@ class JarvisLive:
                         self._ensure_wake_detector()
                         self._awake = False
                         self._show_idle_state()
-                        self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        self.ui.write_log("SYS: ULTRAVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
                     else:
                         self._awake = True
                         self._show_idle_state()
-                        self.ui.write_log("SYS: JARVIS online.")
+                        self.ui.write_log("SYS: ULTRAVIS online.")
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})

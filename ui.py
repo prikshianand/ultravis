@@ -87,14 +87,14 @@ APP_PROTOCOL = "UV-01"
 
 _DEFAULT_W, _DEFAULT_H = 1360, 820
 _MIN_W,     _MIN_H     = 1040, 680
-_LEFT_W  = 248
-_RIGHT_W = 328
+_LEFT_W  = 268
+_RIGHT_W = 336
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    # Deep obsidian-and-emerald tactical HUD palette
+    # Deep obsidian-and-emerald tactical HUD palette (full green, no blue/cyan)
     BG        = "#020605"
     PANEL     = "#040d0a"
     PANEL2    = "#061410"
@@ -104,15 +104,15 @@ class C:
     PRI       = "#10e58a"
     PRI_DIM   = "#0e7a4d"
     PRI_GHO   = "#072118"
-    ACC       = "#22d3ee"
+    ACC       = "#39ff88"
     ACC2      = "#f59e0b"
-    GREEN     = "#00ff88"
+    GREEN     = "#00ff66"
     GREEN_D   = "#0a8f50"
-    RED       = "#f43f5e"
+    RED       = "#ff2e2e"
     MUTED_C   = "#fb7185"
     TEXT      = "#d6efe6"
-    TEXT_DIM  = "#4d7b6a"
-    TEXT_MED  = "#83b5a2"
+    TEXT_DIM  = "#5d937e"
+    TEXT_MED  = "#8ec4ae"
     WHITE     = "#f4fbf8"
     DARK      = "#030907"
     BAR_BG    = "#091d16"
@@ -729,6 +729,8 @@ class HudCanvas(QWidget):
         except Exception:
             self.hud_style = "core"
         self._core_phase = 0.0
+        self._ring_rate = 1.1
+        self._title_break = 0.0  # 0.0 = intact, 1.0 = shattered & gone
         self._breath_phase = 0.0
         self._interrupt_until = 0.0
 
@@ -1118,12 +1120,29 @@ class HudCanvas(QWidget):
         if self._drag_card:
             self._drag_card['x'] += (self._target_drag_x - self._drag_card['x']) * 0.40
             self._drag_card['y'] += (self._target_drag_y - self._drag_card['y']) * 0.40
-        # Integrated phase for smooth rotation across state transitions.
-        # STANDBY/SLEEPING keep a very slow calm drift so the breathing ring remains alive.
-        if self.state in ("STANDBY", "SLEEPING"):
-            self._core_phase += min(0.10, max(0.0, dt)) * 0.12
+        # Smoothly decelerate the rings to a complete stop in STANDBY/SLEEPING,
+        # and smoothly spin them back up when active (zero jump/snap on transition).
+        dt_c = min(0.10, max(0.0, dt))
+        is_intr_now = time.time() < self._interrupt_until
+        is_proc_now = self.state in ("THINKING", "PROCESSING")
+        in_standby = (self.state in ("STANDBY", "SLEEPING") or self.muted) and not is_intr_now
+        if in_standby:
+            target_rate = 0.0
+            self._ring_rate += (target_rate - self._ring_rate) * min(1.0, dt_c * 1.15)
+            if self._ring_rate < 0.004:
+                self._ring_rate = 0.0
         else:
-            self._core_phase += min(0.10, max(0.0, dt))
+            target_rate = 2.9 if (is_intr_now or is_proc_now) else (1.7 if self.speaking else 1.1)
+            self._ring_rate += (target_rate - self._ring_rate) * min(1.0, dt_c * 2.8)
+        self._core_phase += dt_c * self._ring_rate
+
+        # Smoothly shatter/dissolve the center title in standby, reassemble when active.
+        if self.state in ("STANDBY", "SLEEPING"):
+            if self._title_break < 1.0:
+                self._title_break = min(1.0, self._title_break + dt_c * 0.85)
+        else:
+            if self._title_break > 0.0:
+                self._title_break = max(0.0, self._title_break - dt_c * 2.2)
         if self.gesture_banner_alpha > 0.0:
             self.gesture_banner_alpha = max(0.0, self.gesture_banner_alpha - dt * 0.55)
 
@@ -1177,7 +1196,9 @@ class HudCanvas(QWidget):
         # either way because the animation state keeps stepping at 60 Hz.
         self._paint_tick = (self._paint_tick + 1) % 6
         active = (self.speaking or amp > 0.02
-                  or self.state in ("THINKING", "PROCESSING"))
+                  or self.state in ("THINKING", "PROCESSING")
+                  or self._ring_rate > 0.01
+                  or (0.0 < self._title_break < 1.0))
         if _blinked or (self._paint_tick % 2 == 0 if active
                         else self._paint_tick % 3 == 0):
             # Nothing is on screen when the window is hidden or minimised, so
@@ -1303,9 +1324,8 @@ class HudCanvas(QWidget):
                 p.drawText(QRectF(lx - 18, ly - 7, 36, 14), Qt.AlignmentFlag.AlignCenter, txt)
 
         # ── 5. Counter-Rotating Concentric Telemetry Arcs ────────────────────
-        rate = 0.25 if is_standby else (
-            2.9 if (is_intr or is_proc) else (1.7 if self.speaking else 1.1)
-        )
+        # Speed is already smoothly integrated into `t` (self._core_phase),
+        # so entering STANDBY glides the rings slowly to a complete stop.
         arc_specs = (
             (0.885, 86,  3, +1, acc,  0.65 + (0.25 * breath if is_standby else 0.25), 2.1),
             (0.790, 64,  4, -1, main, 0.52, 1.4),
@@ -1316,7 +1336,7 @@ class HudCanvas(QWidget):
             rad = r * rr
             p.setPen(QPen(blend(col, a), wid, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
             box = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
-            base = (t * rate * (14 + k * 9) * dirn) % 360.0
+            base = (t * (14 + k * 9) * dirn) % 360.0
             for sgm in range(count):
                 p.drawArc(box, int((base + sgm * (360.0 / count)) * 16), int(span * 16))
 
@@ -1349,16 +1369,63 @@ class HudCanvas(QWidget):
         p.drawLine(QLineF(cx, cy - inner * 0.52, cx, cy - inner * 0.22))
         p.drawLine(QLineF(cx, cy + inner * 0.22, cx, cy + inner * 0.52))
 
-        # ── 8. Geometric ULTRAVIS Identity in Core ───────────────────────────
-        name = self._assistant_name or "ULTRAVIS"
-        if name:
-            space = max(1.4, r * 0.022)
-            fsz = max(9, int(min(r * 0.105,
-                                 (inner * 1.65) / max(1, len(name)) * 1.55 - space)))
-            p.setFont(_display_font(fsz, bold=True, spacing=space))
-            p.setPen(QPen(blend(qcol(C.WHITE), 0.92 if not is_standby else 0.72), 1))
-            p.drawText(QRectF(cx - inner, cy - fsz * 1.1, inner * 2, fsz * 2.2),
-                       Qt.AlignmentFlag.AlignCenter, name)
+        # ── 8. Geometric ULTRAVIS Identity in Core (shatters in standby) ─────
+        brk = self._title_break
+        if brk < 1.0:
+            name = self._assistant_name or "ULTRAVIS"
+            if name:
+                space = max(1.4, r * 0.022)
+                fsz = max(10, int(min(r * 0.112,
+                                     (inner * 1.68) / max(1, len(name)) * 1.55 - space)))
+                font = _display_font(fsz, bold=True, spacing=space)
+                p.setFont(font)
+                if brk <= 0.001:
+                    p.setPen(QPen(blend(qcol(C.WHITE), 0.94), 1))
+                    p.drawText(QRectF(cx - inner, cy - fsz * 1.1, inner * 2, fsz * 2.2),
+                               Qt.AlignmentFlag.AlignCenter, name)
+                else:
+                    fm = p.fontMetrics()
+                    char_ws = [fm.horizontalAdvance(ch) for ch in name]
+                    total_w = sum(char_ws)
+                    ease = 1.0 - (1.0 - brk) ** 3
+                    fade = max(0.0, 1.0 - brk ** 1.35)
+                    mid = (len(name) - 1) * 0.5
+                    cur_x = cx - total_w * 0.5
+                    for idx, (ch, cw) in enumerate(zip(name, char_ws)):
+                        ch_cx = cur_x + cw * 0.5
+                        cur_x += cw
+                        rel = idx - mid
+                        # Deterministic per-character scatter vector
+                        seed = (idx + 1) * 2.399963
+                        ang = math.atan2(math.sin(seed * 3.7), rel * 0.55 + math.cos(seed) * 0.45)
+                        spread = inner * (0.42 + 0.38 * abs(math.sin(seed * 1.9)))
+                        dx = math.cos(ang) * spread * ease + rel * r * 0.04 * ease
+                        dy = (math.sin(ang) * spread * 0.72 + r * 0.08) * ease
+                        rot = math.sin(seed * 2.3) * 48.0 * ease
+                        alpha = 0.94 * fade
+
+                        # Glowing fractured letter
+                        p.save()
+                        p.translate(ch_cx + dx, cy + dy)
+                        p.rotate(rot)
+                        col = blend(acc if brk > 0.35 else qcol(C.WHITE), alpha)
+                        p.setPen(QPen(col, 1))
+                        box_w = max(cw * 1.8, fsz * 1.4)
+                        p.drawText(QRectF(-box_w * 0.5, -fsz * 1.1, box_w, fsz * 2.2),
+                                   Qt.AlignmentFlag.AlignCenter, ch)
+                        p.restore()
+
+                        # Tiny shard particles breaking off each letter
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(QBrush(blend(acc, alpha * 0.85)))
+                        for s in range(3):
+                            s_ang = seed + s * 2.1 + 0.5
+                            s_dist = spread * (0.55 + 0.35 * s) * ease
+                            sx = ch_cx + dx * 0.65 + math.cos(s_ang) * s_dist * 0.55
+                            sy = cy + dy * 0.65 + math.sin(s_ang) * s_dist * 0.55
+                            sz = max(1.0, (2.8 - s * 0.6) * (1.0 - brk * 0.65))
+                            p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
 
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
@@ -1570,13 +1637,13 @@ class HudCanvas(QWidget):
             is_2f = (act == "open_2finger")
             is_pick = (act == "pick")
             if is_2f:
-                cur_col = qcol("#00ff88")
+                cur_col = qcol(C.GREEN)
                 lbl = "✌️ 2-FINGER OPEN"
             elif is_pick:
-                cur_col = qcol("#38bdf8")
+                cur_col = qcol(C.ACC)
                 lbl = "🤏 PINCH & DRAG"
             else:
-                cur_col = qcol("#00d4ff")
+                cur_col = qcol(C.PRI)
                 lbl = "☝️ 1-FINGER DRAG"
 
             p.setPen(QPen(cur_col, 1.8))
@@ -1613,19 +1680,19 @@ class HudCanvas(QWidget):
             sym = "●" if self._blink else "○"
             txt, col, muted_pill = f"{sym}  {self.state}", qcol(C.PRI), False
 
-        pill_w, pill_h = 154.0, 22.0
+        pill_w, pill_h = 176.0, 25.0
         pill_rect = QRectF(cx - pill_w / 2.0, sy, pill_w, pill_h)
         p.setBrush(QBrush(qcol(C.PANEL2, 220)))
         pill_border = QColor(col)
         pill_border.setAlpha(95 if muted_pill else 190)
         p.setPen(QPen(pill_border, 1.0))
-        p.drawRoundedRect(pill_rect, 11.0, 11.0)
-        p.setFont(_mono_font(8, bold=True))
+        p.drawRoundedRect(pill_rect, 12.5, 12.5)
+        p.setFont(_mono_font(9, bold=True))
         p.setPen(QPen(col, 1))
         p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
         # ── Audio-Reactive Waveform Beneath Core ────────────────────────────
-        wy = sy + 27.0
+        wy = sy + 30.0
         N, bw = 36, 7
         wx0 = (W - N * bw) / 2.0
         amp = self._amp_disp
@@ -1700,52 +1767,49 @@ class NetworkPacketFlowMonitor(QWidget):
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
         # Header
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "DATA PACKET FLOW")
+        p.drawText(QRectF(8, 3, 155, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "DATA PACKET FLOW")
 
-        p.setFont(_mono_font(7, bold=True))
-        p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(self.width() - 134, 3, 62, 14),
+        total_rate = self._in_rate + self._out_rate
+        p.setFont(_mono_font(8, bold=True))
+        p.setPen(QPen(qcol(C.RED), 1))
+        p.drawText(QRectF(self.width() - 88, 3, 80, 16),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   f"↓{self._rate(self._in_rate)}")
-        p.setPen(QPen(qcol(C.ACC), 1))
-        p.drawText(QRectF(self.width() - 68, 3, 60, 14),
-                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   f"↑{self._rate(self._out_rate)}")
+                   self._rate(total_rate))
 
         # Divider
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
-        # Plot area with Y-axis scale markers
-        axis_w = 28.0
-        graph = QRectF(axis_w + 6, 22, max(1.0, self.width() - axis_w - 14), max(1.0, self.height() - 28))
-        scale = max(32.0, max(self._history_in + self._history_out) * 1.15)
+        # Plot area with Y-axis scale markers (single red combined line)
+        axis_w = 34.0
+        graph = QRectF(axis_w + 6, 24, max(1.0, self.width() - axis_w - 14), max(1.0, self.height() - 30))
+        combined = [a + b for a, b in zip(self._history_in, self._history_out)]
+        scale = max(32.0, max(combined) * 1.15)
 
-        p.setFont(_mono_font(6))
+        p.setFont(_mono_font(7))
         for i, frac in enumerate((1.0, 0.5, 0.0)):
             y = graph.bottom() - graph.height() * frac
             p.setPen(QPen(qcol(C.BORDER, 110 if frac > 0 else 170), 1,
                           Qt.PenStyle.DotLine if frac > 0 else Qt.PenStyle.SolidLine))
             p.drawLine(QPointF(graph.left(), y), QPointF(graph.right(), y))
-            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
             lbl = self._rate(scale * frac) if frac > 0 else "0"
-            p.drawText(QRectF(4, y - 6, axis_w - 2, 12),
+            p.drawText(QRectF(3, y - 7, axis_w, 14),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
 
-        for values, color in ((self._history_in, C.PRI), (self._history_out, C.ACC)):
-            path = QPainterPath()
-            for i, value in enumerate(values):
-                x = graph.left() + graph.width() * i / max(len(values) - 1, 1)
-                y = graph.bottom() - min(value / scale, 1.0) * graph.height()
-                pt = QPointF(x, y)
-                if i == 0:
-                    path.moveTo(pt)
-                else:
-                    path.lineTo(pt)
-            p.setPen(QPen(qcol(color, 235), 1.5))
-            p.drawPath(path)
+        path = QPainterPath()
+        for i, value in enumerate(combined):
+            x = graph.left() + graph.width() * i / max(len(combined) - 1, 1)
+            y = graph.bottom() - min(value / scale, 1.0) * graph.height()
+            pt = QPointF(x, y)
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        p.setPen(QPen(qcol(C.RED, 240), 1.9))
+        p.drawPath(path)
         p.end()
 
 
@@ -1828,17 +1892,17 @@ class NetworkThroughputChart(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 160, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "NETWORK THROUGHPUT")
+        p.drawText(QRectF(8, 3, 170, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "NETWORK THROUGHPUT")
 
-        p.setFont(_mono_font(7, bold=True))
+        p.setFont(_mono_font(8, bold=True))
         p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(self.width() - 134, 3, 62, 14),
+        p.drawText(QRectF(self.width() - 148, 3, 70, 16),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    f"↓{self._rate(self._in_rate)}")
-        p.setPen(QPen(qcol(C.ACC), 1))
-        p.drawText(QRectF(self.width() - 68, 3, 60, 14),
+        p.setPen(QPen(qcol(C.GREEN), 1))
+        p.drawText(QRectF(self.width() - 74, 3, 66, 16),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    f"↑{self._rate(self._out_rate)}")
 
@@ -2051,11 +2115,12 @@ class RadialGauge(QWidget):
         self._label, self._color = label, color
         self._value, self._text = 0.0, "N/A"
         self._peak = 0.0
-        self.setFixedSize(108, 102)
+        self.setFixedSize(118, 108)
 
     def set_value(self, value: float, text: str) -> None:
         value = max(0.0, min(100.0, value))
-        new_peak = max(value, self._peak * 0.96) if text != "N/A" else 0.0
+        # Sync peak marker directly with the live value so needle/marker and arc move together.
+        new_peak = value if text != "N/A" else 0.0
         if (value, text, round(new_peak, 1)) != (self._value, self._text, round(self._peak, 1)):
             self._value, self._text, self._peak = value, text, new_peak
             self.update()
@@ -2074,16 +2139,16 @@ class RadialGauge(QWidget):
         _draw_corner_brackets(p, r, qcol(self._color, 185), size=4.0, width=1.1)
 
         # Header Label
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(QRectF(0, 4, W, 14), Qt.AlignmentFlag.AlignCenter, self._label)
+        p.drawText(QRectF(0, 4, W, 16), Qt.AlignmentFlag.AlignCenter, self._label)
 
-        cx, cy, R = W / 2.0, 52.0, 29.0
+        cx, cy, R = W / 2.0, 56.0, 30.0
         arc_rect = QRectF(cx - R, cy - R, R * 2.0, R * 2.0)
         start_deg, span_deg = 225.0, 270.0
 
         # Background Dial Track
-        p.setPen(QPen(qcol(C.BORDER, 150), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setPen(QPen(qcol(C.BORDER, 150), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawArc(arc_rect, int(start_deg * 16), int(-span_deg * 16))
 
@@ -2098,17 +2163,17 @@ class RadialGauge(QWidget):
 
         active_span = span_deg * (self._value / 100.0)
         if active_span > 0.5:
-            p.setPen(QPen(qcol(val_col, 235), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(qcol(val_col, 235), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawArc(arc_rect, int(start_deg * 16), int(-active_span * 16))
 
-        # Subtle Peak Indicator Marker on the arc
-        if self._peak > 2.0 and self._text != "N/A":
-            pk_ang = math.radians(start_deg - span_deg * (self._peak / 100.0))
-            px1 = cx + math.cos(pk_ang) * (R - 3.5)
-            py1 = cy - math.sin(pk_ang) * (R - 3.5)
-            px2 = cx + math.cos(pk_ang) * (R + 3.5)
-            py2 = cy - math.sin(pk_ang) * (R + 3.5)
-            p.setPen(QPen(qcol(C.WHITE, 210), 1.6))
+        # Synced Indicator Marker directly locked to live value on the arc
+        if self._value > 2.0 and self._text != "N/A":
+            pk_ang = math.radians(start_deg - span_deg * (self._value / 100.0))
+            px1 = cx + math.cos(pk_ang) * (R - 4.0)
+            py1 = cy - math.sin(pk_ang) * (R - 4.0)
+            px2 = cx + math.cos(pk_ang) * (R + 4.0)
+            py2 = cy - math.sin(pk_ang) * (R + 4.0)
+            p.setPen(QPen(qcol(C.WHITE, 230), 1.8))
             p.drawLine(QPointF(px1, py1), QPointF(px2, py2))
 
         # Graduated outer radial ticks
@@ -2126,16 +2191,16 @@ class RadialGauge(QWidget):
                        QPointF(cx + cos_t * r_out, cy - sin_t * r_out))
 
         # Legible Center Percentage Readout (strictly tabular monospace)
-        p.setFont(_mono_font(10, bold=True))
+        p.setFont(_mono_font(11, bold=True))
         p.setPen(QPen(qcol(C.WHITE if self._text != "N/A" else C.TEXT_DIM), 1))
-        p.drawText(QRectF(cx - R + 4, cy - 10, (R - 4) * 2, 20),
+        p.drawText(QRectF(cx - R + 3, cy - 11, (R - 3) * 2, 22),
                    Qt.AlignmentFlag.AlignCenter, self._text)
 
-        # Peak sub-label at bottom opening
-        p.setFont(_mono_font(6))
-        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        pk_lbl = f"PK {self._peak:.0f}%" if self._text != "N/A" else "NO SENSOR"
-        p.drawText(QRectF(0, H - 17, W, 12), Qt.AlignmentFlag.AlignCenter, pk_lbl)
+        # Live sub-label at bottom opening
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        pk_lbl = f"{self._value:.0f}% LIVE" if self._text != "N/A" else "NO SENSOR"
+        p.drawText(QRectF(0, H - 18, W, 14), Qt.AlignmentFlag.AlignCenter, pk_lbl)
         p.end()
 
 
@@ -2148,7 +2213,7 @@ class MetricBar(QWidget):
         self._color = color
         self._value = 0.0
         self._text  = "N/A"
-        self.setFixedHeight(32)
+        self.setFixedHeight(36)
         self.setMinimumWidth(80)
 
     def set_value(self, pct: float, text: str):
@@ -2194,13 +2259,13 @@ class MetricBar(QWidget):
             p.setBrush(QBrush(bar_col))
             p.drawRoundedRect(QRectF(bar_x, bar_y, max(5.0, fill_w), bar_h), 2.5, 2.5)
 
-        p.setFont(_mono_font(7, bold=True))
-        p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(QRectF(8, 4, 54, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
-
         p.setFont(_mono_font(8, bold=True))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        p.drawText(QRectF(8, 3, 60, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
+
+        p.setFont(_mono_font(9, bold=True))
         p.setPen(QPen(bar_col if not unavail else qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(62, 3, W - 70, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
+        p.drawText(QRectF(66, 2, W - 74, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
         p.end()
 
 
@@ -2209,7 +2274,7 @@ class SystemHealthLogWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(114)
+        self.setFixedHeight(128)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._lines = [
             ("PROCS",     "NOMINAL",       C.PRI),
@@ -2252,32 +2317,32 @@ class SystemHealthLogWidget(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM HEALTH")
-        p.setFont(_mono_font(6, bold=True))
+        p.drawText(QRectF(8, 3, 150, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM HEALTH")
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
-        p.drawText(QRectF(self.width() - 62, 3, 54, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● LIVE")
+        p.drawText(QRectF(self.width() - 68, 3, 60, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● LIVE")
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
-        y_start = 21
-        row_h = 15
+        y_start = 23
+        row_h = 17
         for i, (key, val, col) in enumerate(self._lines):
             ry = y_start + i * row_h
             # Compact status dot
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(qcol(col, 220)))
-            p.drawEllipse(QPointF(11.0, ry + row_h / 2.0), 2.2, 2.2)
+            p.drawEllipse(QPointF(11.0, ry + row_h / 2.0), 2.4, 2.4)
 
-            p.setFont(_mono_font(6, bold=True))
-            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-            p.drawText(QRectF(18, ry, 74, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key)
+            p.setFont(_mono_font(8, bold=True))
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
+            p.drawText(QRectF(18, ry, 84, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key)
 
-            p.setFont(_mono_font(6, bold=True))
+            p.setFont(_mono_font(8, bold=True))
             p.setPen(QPen(qcol(col if col in (C.RED, C.ACC2) else C.TEXT), 1))
-            p.drawText(QRectF(92, ry, self.width() - 100, row_h),
+            p.drawText(QRectF(100, ry, self.width() - 108, row_h),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, val)
         p.end()
 
@@ -2364,15 +2429,15 @@ class CybersecurityWidget(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 140, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SECURITY & INTEGRITY")
-        p.setFont(_mono_font(6, bold=True))
+        p.drawText(QRectF(8, 3, 165, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SECURITY & INTEGRITY")
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(self.width() - 62, 3, 54, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._crypto_text)
+        p.drawText(QRectF(self.width() - 68, 3, 60, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._crypto_text)
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
         mods = (
             ("FIREWALL",  self._ports_text,  self._threat_text, C.PRI,   False, 22.0, self._firewall_pct),
@@ -2390,11 +2455,11 @@ class CybersecurityWidget(QWidget):
 
             tx = box.left() + 32.0
             tw = box_w - 38.0
-            p.setFont(_mono_font(7, bold=True))
+            p.setFont(_mono_font(8, bold=True))
             p.setPen(QPen(qcol(C.WHITE), 1))
-            p.drawText(QRectF(tx, box.top() + 3, tw * 0.55, 13), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+            p.drawText(QRectF(tx, box.top() + 2, tw * 0.55, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
             p.setPen(QPen(qcol(col), 1))
-            p.drawText(QRectF(tx + tw * 0.45, box.top() + 3, tw * 0.55, 13), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, stat1)
+            p.drawText(QRectF(tx + tw * 0.45, box.top() + 2, tw * 0.55, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, stat1)
 
             # Progress bar
             p.setPen(Qt.PenStyle.NoPen)
@@ -2406,9 +2471,9 @@ class CybersecurityWidget(QWidget):
             # Status dot + secondary label
             p.setBrush(QBrush(qcol(col)))
             p.drawEllipse(QPointF(tx + 3.0, box.top() + 31.0), 2.0, 2.0)
-            p.setFont(_mono_font(6))
-            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-            p.drawText(QRectF(tx + 9.0, box.top() + 25.0, tw - 9.0, 12),
+            p.setFont(_mono_font(7, bold=True))
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
+            p.drawText(QRectF(tx + 9.0, box.top() + 24.0, tw - 9.0, 14),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, stat2)
         p.end()
 
@@ -2521,15 +2586,15 @@ class TacticalGlobeMapWidget(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 180, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SPATIAL TRACKING")
-        p.setFont(_mono_font(6, bold=True))
+        p.drawText(QRectF(8, 3, 180, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SPATIAL TRACKING")
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
-        p.drawText(QRectF(self.width() - 90, 3, 82, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "ORBIT // SYNC")
+        p.drawText(QRectF(self.width() - 96, 3, 88, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "ORBIT // SYNC")
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
         W = self.width()
         mid_w = max(124.0, min(168.0, W * 0.30))
@@ -2561,9 +2626,9 @@ class TacticalGlobeMapWidget(QWidget):
             ("LINK LOCKED",  C.GREEN, True),
         )
         for idx, (txt, col, is_b) in enumerate(rows):
-            p.setFont(_mono_font(6, bold=is_b))
+            p.setFont(_mono_font(8, bold=is_b))
             p.setPen(QPen(qcol(col), 1))
-            p.drawText(QRectF(mid_x + 6, 34.0 + idx * 18.0, mid_w - 12, 16.0),
+            p.drawText(QRectF(mid_x + 4, 34.0 + idx * 18.0, mid_w - 8, 17.0),
                        Qt.AlignmentFlag.AlignCenter, txt)
         p.end()
 
@@ -2654,22 +2719,22 @@ class CyberTerminalWidget(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 210, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CYBER-TERMINAL")
-        p.setFont(_mono_font(6, bold=True))
+        p.drawText(QRectF(8, 3, 210, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CYBER-TERMINAL")
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.PRI_DIM), 1))
-        p.drawText(QRectF(self.width() - 120, 3, 112, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
+        p.drawText(QRectF(self.width() - 126, 3, 118, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
-        clip_rect = QRectF(6, 21, self.width() - 12, self.height() - 26)
+        clip_rect = QRectF(6, 22, self.width() - 12, self.height() - 26)
         p.save()
         p.setClipRect(clip_rect)
 
-        row_h = 21.0
-        base_y = 24.0
+        row_h = 22.0
+        base_y = 25.0
         start_i = max(0, int(math.floor(self._scroll_idx)))
         frac = self._scroll_idx - start_i
 
@@ -2681,28 +2746,28 @@ class CyberTerminalWidget(QWidget):
             y = base_y + (slot - frac) * row_h
 
             # Muted timestamp
-            p.setFont(_mono_font(7))
+            p.setFont(_mono_font(8))
             p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-            p.drawText(QRectF(8, y, 56, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
+            p.drawText(QRectF(8, y, 64, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
 
             # Status tag
-            p.setFont(_mono_font(7, bold=True))
+            p.setFont(_mono_font(8, bold=True))
             p.setPen(QPen(qcol(col), 1))
-            p.drawText(QRectF(66, y, 42, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"[{tag}]")
+            p.drawText(QRectF(72, y, 48, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"[{tag}]")
 
             # Message text (elided cleanly)
-            p.setFont(_mono_font(7))
+            p.setFont(_mono_font(8))
             msg_col = col if col in (C.RED, C.ACC2) else C.TEXT
             p.setPen(QPen(qcol(msg_col), 1))
-            avail = max(40, int(self.width() - 126))
+            avail = max(40, int(self.width() - 134))
             fm = p.fontMetrics()
             elided = fm.elidedText(msg, Qt.TextElideMode.ElideRight, avail)
-            p.drawText(QRectF(110, y, avail, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+            p.drawText(QRectF(122, y, avail, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
 
             if idx == len(self._lines) - 1 and self._cursor_blink:
-                cx = 110 + fm.horizontalAdvance(elided) + 4
+                cx = 122 + fm.horizontalAdvance(elided) + 4
                 if cx < self.width() - 14:
-                    p.fillRect(QRectF(cx, y + 5, 5, 11), qcol(C.PRI))
+                    p.fillRect(QRectF(cx, y + 5, 5, 12), qcol(C.PRI))
 
         p.restore()
         p.end()
@@ -2714,7 +2779,7 @@ class CriticalSystemNotificationWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(156)
+        self.setFixedHeight(168)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._ai_name_lc = "ultravis"
         now_s = time.strftime("%H:%M:%S")
@@ -2760,22 +2825,22 @@ class CriticalSystemNotificationWidget(QWidget):
         p.drawRect(r)
         _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
 
-        p.setFont(_display_font(7, bold=True, spacing=0.8))
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 210, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM NOTIFICATIONS")
+        p.drawText(QRectF(8, 3, 210, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM NOTIFICATIONS")
 
         has_crit = any(s == "CRIT" for _, s, _, _ in self._notifications[-5:])
         has_warn = any(s == "WARN" for _, s, _, _ in self._notifications[-5:])
         st_txt, st_col = ("ALERT", C.RED) if has_crit else (("WARN", C.ACC2) if has_warn else ("100% OK", C.GREEN))
-        p.setFont(_mono_font(6, bold=True))
+        p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(st_col), 1))
-        p.drawText(QRectF(self.width() - 70, 3, 62, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, st_txt)
+        p.drawText(QRectF(self.width() - 74, 3, 66, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, st_txt)
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 18), QPointF(self.width() - 6, 18))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
         # Compact segmented integrity strip
-        bar_y, bar_w, num_segs = 23.0, self.width() - 16.0, 24
+        bar_y, bar_w, num_segs = 25.0, self.width() - 16.0, 24
         seg_w = (bar_w - (num_segs - 1) * 2.0) / num_segs
         for i in range(num_segs):
             sx = 8.0 + i * (seg_w + 2.0)
@@ -2783,11 +2848,11 @@ class CriticalSystemNotificationWidget(QWidget):
             p.fillRect(QRectF(sx, bar_y, seg_w, 4.0), qcol(seg_col, 195))
 
         p.setPen(QPen(qcol(C.BORDER, 110), 1))
-        p.drawLine(QPointF(6, 32), QPointF(self.width() - 6, 32))
+        p.drawLine(QPointF(6, 34), QPointF(self.width() - 6, 34))
 
         # Color-coded severity rows (INFO / WARN / CRIT)
-        y_start = 36.0
-        row_h = 22.0
+        y_start = 38.0
+        row_h = 24.0
         rows = self._notifications[-5:]
         for i, (ts, sev, msg, col) in enumerate(rows):
             ry = y_start + i * row_h
@@ -2798,25 +2863,25 @@ class CriticalSystemNotificationWidget(QWidget):
                 p.fillRect(row_rect, qcol("#241806", 160))
 
             # Left-aligned tabular timestamp
-            p.setFont(_mono_font(6))
-            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-            p.drawText(QRectF(10, ry, 48, row_h - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
+            p.setFont(_mono_font(7))
+            p.setPen(QPen(qcol(C.TEXT_MED), 1))
+            p.drawText(QRectF(10, ry, 54, row_h - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ts)
 
             # Severity pill
-            sev_rect = QRectF(60, ry + 3, 34, row_h - 8)
+            sev_rect = QRectF(66, ry + 3, 38, row_h - 8)
             p.setBrush(QBrush(qcol(col, 35)))
             p.setPen(QPen(qcol(col, 180), 0.9))
             p.drawRoundedRect(sev_rect, 2, 2)
-            p.setFont(_mono_font(6, bold=True))
+            p.setFont(_mono_font(7, bold=True))
             p.setPen(QPen(qcol(col), 1))
             p.drawText(sev_rect, Qt.AlignmentFlag.AlignCenter, sev)
 
             # Concise elided message
-            p.setFont(_mono_font(6))
+            p.setFont(_mono_font(8))
             p.setPen(QPen(qcol(C.WHITE if sev == "CRIT" else C.TEXT), 1))
-            avail = max(40, int(self.width() - 108))
+            avail = max(40, int(self.width() - 118))
             elided = p.fontMetrics().elidedText(msg, Qt.TextElideMode.ElideRight, avail)
-            p.drawText(QRectF(99, ry, avail, row_h - 2),
+            p.drawText(QRectF(109, ry, avail, row_h - 2),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
         p.end()
 
@@ -2949,6 +3014,574 @@ def _fmt_size(size: int) -> str:
     elif size < 1024**2: return f"{size/1024:.1f} KB"
     elif size < 1024**3: return f"{size/1024**2:.1f} MB"
     else:                return f"{size/1024**3:.1f} GB"
+
+
+class _MediaSyncService(QObject):
+    """Background Windows SMTC (Spotify / browser / any media app) sync service."""
+    state_changed = pyqtSignal(dict)
+
+    _VK_MAP = {
+        "next":       0xB0,  # VK_MEDIA_NEXT_TRACK
+        "prev":       0xB1,  # VK_MEDIA_PREV_TRACK
+        "play_pause": 0xB3,  # VK_MEDIA_PLAY_PAUSE
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import queue
+        self._cmd_q: "queue.Queue[str]" = queue.Queue()
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="ultravis-media-sync")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        self._cmd_q.put("")
+
+    def send_action(self, action: str) -> None:
+        if action in ("prev", "play_pause", "next"):
+            self._cmd_q.put(action)
+
+    @staticmethod
+    def _format_source(app_id: str) -> str:
+        raw = (app_id or "").strip()
+        if not raw:
+            return "SYSTEM"
+        low = raw.lower()
+        known = (
+            ("spotify",    "SPOTIFY"),
+            ("chrome",     "CHROME"),
+            ("msedge",     "EDGE"),
+            ("edge",       "EDGE"),
+            ("firefox",    "FIREFOX"),
+            ("brave",      "BRAVE"),
+            ("opera",      "OPERA"),
+            ("vlc",        "VLC"),
+            ("music.ui",   "MEDIA PLAYER"),
+            ("groove",     "MEDIA PLAYER"),
+            ("applemusic", "APPLE MUSIC"),
+            ("itunes",     "ITUNES"),
+            ("foobar",     "FOOBAR2000"),
+            ("aimp",       "AIMP"),
+            ("winamp",     "WINAMP"),
+            ("tidal",      "TIDAL"),
+            ("youtube",    "YOUTUBE"),
+            ("soundcloud", "SOUNDCLOUD"),
+            ("amazon",     "AMAZON MUSIC"),
+            ("deezer",     "DEEZER"),
+        )
+        for key, label in known:
+            if key in low:
+                return label
+        base = raw.split("!")[-1].split("\\")[-1]
+        if base.lower().endswith(".exe"):
+            base = base[:-4]
+        base = re.sub(r"[^A-Za-z0-9 ]+", " ", base).strip()
+        return (base[:14] or "SYSTEM").upper()
+
+    @staticmethod
+    def _send_vk(vk_code: int) -> None:
+        if _OS != "Windows":
+            return
+        try:
+            import ctypes
+            KEYEVENTF_EXTENDEDKEY = 0x0001
+            KEYEVENTF_KEYUP = 0x0002
+            u32 = ctypes.windll.user32
+            u32.keybd_event(vk_code, 0, KEYEVENTF_EXTENDEDKEY, 0)
+            u32.keybd_event(vk_code, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _td_seconds(td) -> float:
+        try:
+            if td is None:
+                return 0.0
+            return max(0.0, float(td.total_seconds()))
+        except Exception:
+            return 0.0
+
+    def _run(self) -> None:
+        if _OS != "Windows":
+            self.state_changed.emit({
+                "status": "STANDBY",
+                "title": "NO MEDIA",
+                "artist": "SMTC UNAVAILABLE ON THIS OS",
+                "album": "",
+                "source": "SYSTEM",
+                "position": 0.0,
+                "duration": 0.0,
+            })
+            return
+
+        import asyncio
+        try:
+            from winrt.windows.media.control import (
+                GlobalSystemMediaTransportControlsSessionManager as _SMTCManager,
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus as _PBStatus,
+            )
+        except Exception:
+            _SMTCManager = None
+            _PBStatus = None
+
+        async def _loop():
+            import queue
+            mgr = None
+            if _SMTCManager is not None:
+                try:
+                    mgr = await _SMTCManager.request_async()
+                except Exception:
+                    mgr = None
+
+            def _pick_session():
+                if mgr is None:
+                    return None
+                try:
+                    sessions = list(mgr.get_sessions() or [])
+                except Exception:
+                    sessions = []
+                # Prefer any actively PLAYING session so Spotify / browser music shows immediately
+                for s in sessions:
+                    try:
+                        pb = s.get_playback_info()
+                        if pb and _PBStatus is not None and pb.playback_status == _PBStatus.PLAYING:
+                            return s
+                    except Exception:
+                        pass
+                try:
+                    cur = mgr.get_current_session()
+                    if cur is not None:
+                        return cur
+                except Exception:
+                    pass
+                return sessions[0] if sessions else None
+
+            async def _handle_action(action: str) -> None:
+                handled = False
+                sess = _pick_session()
+                if sess is not None:
+                    try:
+                        if action == "play_pause":
+                            handled = bool(await sess.try_toggle_play_pause_async())
+                        elif action == "next":
+                            handled = bool(await sess.try_skip_next_async())
+                        elif action == "prev":
+                            handled = bool(await sess.try_skip_previous_async())
+                    except Exception:
+                        handled = False
+                if not handled:
+                    vk = self._VK_MAP.get(action)
+                    if vk is not None:
+                        self._send_vk(vk)
+
+            while not self._stop_evt.is_set():
+                # Drain any queued media transport commands first
+                did_cmd = False
+                while True:
+                    try:
+                        cmd = self._cmd_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if not cmd:
+                        continue
+                    await _handle_action(cmd)
+                    did_cmd = True
+                if did_cmd:
+                    await asyncio.sleep(0.18)
+
+                snap = {
+                    "status": "STANDBY",
+                    "title": "",
+                    "artist": "",
+                    "album": "",
+                    "source": "SYSTEM",
+                    "position": 0.0,
+                    "duration": 0.0,
+                }
+                if mgr is None and _SMTCManager is not None:
+                    try:
+                        mgr = await _SMTCManager.request_async()
+                    except Exception:
+                        mgr = None
+
+                sess = _pick_session()
+                if sess is not None:
+                    try:
+                        pb = sess.get_playback_info()
+                        st = pb.playback_status if pb else None
+                        if _PBStatus is not None and st == _PBStatus.PLAYING:
+                            snap["status"] = "PLAYING"
+                        elif _PBStatus is not None and st == _PBStatus.PAUSED:
+                            snap["status"] = "PAUSED"
+                        elif _PBStatus is not None and st == _PBStatus.STOPPED:
+                            snap["status"] = "STOPPED"
+                        else:
+                            snap["status"] = "STANDBY"
+                    except Exception:
+                        pass
+                    try:
+                        snap["source"] = self._format_source(sess.source_app_user_model_id)
+                    except Exception:
+                        snap["source"] = "SYSTEM"
+                    try:
+                        props = await sess.try_get_media_properties_async()
+                        if props is not None:
+                            snap["title"] = (props.title or "").strip()
+                            snap["artist"] = (props.artist or props.album_artist or "").strip()
+                            snap["album"] = (props.album_title or "").strip()
+                    except Exception:
+                        pass
+                    try:
+                        tl = sess.get_timeline_properties()
+                        if tl is not None:
+                            snap["position"] = self._td_seconds(tl.position)
+                            snap["duration"] = self._td_seconds(tl.end_time)
+                    except Exception:
+                        pass
+
+                self.state_changed.emit(snap)
+
+                if snap.get("title"):
+                    try:
+                        from plugins._media_history import record_song as _record_song
+                        _record_song(
+                            title=snap["title"],
+                            artist=snap.get("artist", ""),
+                            album=snap.get("album", ""),
+                            source=snap.get("source", "System"),
+                            status=snap.get("status", "PLAYING"),
+                        )
+                    except Exception:
+                        pass
+
+                # Sleep in short slices so button clicks feel instant
+                for _ in range(9):
+                    if self._stop_evt.is_set() or not self._cmd_q.empty():
+                        break
+                    await asyncio.sleep(0.1)
+
+        try:
+            asyncio.run(_loop())
+        except Exception:
+            pass
+
+
+class AudioMediaMatrixWidget(QWidget):
+    """Tactical Audio & Media Matrix panel synced to Windows SMTC (Spotify & any app)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(166)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self._status = "STANDBY"
+        self._title = ""
+        self._artist = ""
+        self._album = ""
+        self._source = "SYSTEM"
+        self._position = 0.0
+        self._duration = 0.0
+        self._last_sync_ts = time.monotonic()
+
+        self._phase = 0.0
+        self._scroll_px = 0.0
+        self._scroll_pause = 0
+        self._bar_count = 30
+        self._bars = [0.12] * self._bar_count
+        self._bar_seeds = [i * 0.67 + random.uniform(0.0, 2.5) for i in range(self._bar_count)]
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(0)
+        lay.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(5)
+
+        self._btn_prev = self._make_ctrl_btn("|◀  PREV")
+        self._btn_play = self._make_ctrl_btn("▶  PLAY")
+        self._btn_next = self._make_ctrl_btn("NEXT  ▶|")
+
+        self._btn_prev.clicked.connect(lambda: self._trigger("prev"))
+        self._btn_play.clicked.connect(lambda: self._trigger("play_pause"))
+        self._btn_next.clicked.connect(lambda: self._trigger("next"))
+
+        btn_row.addWidget(self._btn_prev, 1)
+        btn_row.addWidget(self._btn_play, 1)
+        btn_row.addWidget(self._btn_next, 1)
+        lay.addLayout(btn_row)
+
+        self._sync = _MediaSyncService(self)
+        self._sync.state_changed.connect(self._on_media_state)
+        self._sync.start()
+
+        self._anim_tmr = QTimer(self)
+        self._anim_tmr.timeout.connect(self._tick)
+        self._anim_tmr.start(45)
+
+    def _make_ctrl_btn(self, text: str) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setFixedHeight(26)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFont(_mono_font(7, bold=True))
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {C.PANEL};
+                color: {C.TEXT};
+                border: 1px solid {C.BORDER_A};
+                border-radius: 2px;
+                padding: 0 4px;
+            }}
+            QPushButton:hover {{
+                background: {C.PRI_GHO};
+                color: {C.WHITE};
+                border: 1px solid {C.PRI};
+            }}
+            QPushButton:pressed {{
+                background: {C.PRI_DIM};
+                color: {C.WHITE};
+                border: 1px solid {C.ACC};
+            }}
+        """)
+        return btn
+
+    def _trigger(self, action: str) -> None:
+        if action == "play_pause" and self._status in ("PLAYING", "PAUSED"):
+            self._status = "PAUSED" if self._status == "PLAYING" else "PLAYING"
+            self._last_sync_ts = time.monotonic()
+            self._update_play_button()
+            self.update()
+        self._sync.send_action(action)
+
+    def _update_play_button(self) -> None:
+        if self._status == "PLAYING":
+            self._btn_play.setText("‖  PAUSE")
+        else:
+            self._btn_play.setText("▶  PLAY")
+
+    def _on_media_state(self, state: dict) -> None:
+        new_title = str(state.get("title", "") or "")
+        if new_title != self._title:
+            self._scroll_px = 0.0
+            self._scroll_pause = 28
+        self._status = str(state.get("status", "STANDBY") or "STANDBY")
+        self._title = new_title
+        self._artist = str(state.get("artist", "") or "")
+        self._album = str(state.get("album", "") or "")
+        self._source = str(state.get("source", "SYSTEM") or "SYSTEM")
+        self._position = float(state.get("position", 0.0) or 0.0)
+        self._duration = float(state.get("duration", 0.0) or 0.0)
+        self._last_sync_ts = time.monotonic()
+        self._update_play_button()
+        self.update()
+
+    def _current_pos(self) -> float:
+        pos = self._position
+        if self._status == "PLAYING":
+            pos += max(0.0, time.monotonic() - self._last_sync_ts)
+        if self._duration > 0:
+            pos = min(pos, self._duration)
+        return pos
+
+    @staticmethod
+    def _fmt_time(sec: float) -> str:
+        s = max(0, int(sec))
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+
+    def _tick(self) -> None:
+        dt = 0.045
+        playing = self._status == "PLAYING"
+        self._phase += dt * (4.6 if playing else 1.2)
+        if self._scroll_pause > 0:
+            self._scroll_pause -= 1
+        else:
+            self._scroll_px += 0.9
+
+        n = self._bar_count
+        mid = (n - 1) / 2.0
+        for i in range(n):
+            dist = abs(i - mid) / max(1.0, mid)
+            env = 0.35 + 0.65 * (1.0 - dist ** 1.6)
+            seed = self._bar_seeds[i]
+            if playing:
+                wave = (
+                    0.50
+                    + 0.30 * math.sin(self._phase * 1.35 + seed * 1.7)
+                    + 0.22 * math.sin(self._phase * 2.70 + i * 0.52)
+                    + 0.14 * math.cos(self._phase * 0.85 - i * 0.33)
+                )
+                target = max(0.14, min(0.98, wave * env))
+                self._bars[i] += (target - self._bars[i]) * 0.36
+            elif self._status == "PAUSED":
+                target = max(0.10, (0.20 + 0.06 * math.sin(seed * 1.4)) * env)
+                self._bars[i] += (target - self._bars[i]) * 0.18
+            else:
+                pulse = 0.10 + 0.08 * (0.5 + 0.5 * math.sin(self._phase * 0.9 + i * 0.42))
+                target = max(0.06, pulse * env)
+                self._bars[i] += (target - self._bars[i]) * 0.14
+
+        self.update()
+
+    def stop(self) -> None:
+        try:
+            self._anim_tmr.stop()
+        except Exception:
+            pass
+        try:
+            self._sync.stop()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self.stop()
+        super().closeEvent(event)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        p.fillRect(r, qcol(C.PANEL2))
+        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.drawRect(r)
+        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+
+        # Header row
+        p.setFont(_display_font(8, bold=True, spacing=0.8))
+        p.setPen(QPen(qcol(C.TEXT), 1))
+        p.drawText(
+            QRectF(8, 3, self.width() - 88, 16),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "AUDIO & MEDIA MATRIX",
+        )
+
+        if self._status == "PLAYING":
+            st_txt, st_col = "ACTIVE", C.GREEN
+        elif self._status == "PAUSED":
+            st_txt, st_col = "PAUSED", C.ACC2
+        else:
+            st_txt, st_col = "STANDBY", C.TEXT_DIM
+
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(st_col), 1))
+        p.drawText(
+            QRectF(self.width() - 80, 3, 72, 16),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            st_txt,
+        )
+
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
+
+        # Track title line (scrolling marquee if longer than card width)
+        inner_x = 9.0
+        inner_w = self.width() - 18.0
+        if self._title:
+            title_line = f"{self._title.upper()}  //  {self._source}"
+            title_col = C.PRI if self._status == "PLAYING" else C.TEXT
+        elif self._status == "PLAYING":
+            title_line = f"ACTIVE AUDIO  //  {self._source}"
+            title_col = C.PRI
+        else:
+            title_line = "NO MEDIA  //  STANDBY"
+            title_col = C.TEXT_DIM
+
+        title_rect = QRectF(inner_x, 25, inner_w, 16)
+        title_font = _display_font(8, bold=True, spacing=0.6)
+        p.setFont(title_font)
+        p.setPen(QPen(qcol(title_col), 1))
+        fm = p.fontMetrics()
+        tw = fm.horizontalAdvance(title_line)
+        p.save()
+        p.setClipRect(title_rect)
+        if tw <= inner_w:
+            p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
+        else:
+            gap = 42.0
+            span = tw + gap
+            off = self._scroll_px % span
+            p.drawText(QRectF(inner_x - off, 25, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
+            p.drawText(QRectF(inner_x - off + span, 25, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
+        p.restore()
+
+        # Artist + elapsed/duration metadata line
+        cur_pos = self._current_pos()
+        if self._duration > 0:
+            time_txt = f"{self._fmt_time(cur_pos)} / {self._fmt_time(self._duration)}"
+        elif self._title:
+            time_txt = "LIVE"
+        else:
+            time_txt = "--:--"
+
+        artist_txt = (self._artist or (self._album if self._title else "SPOTIFY / SYSTEM SYNC")).upper()
+        p.setFont(_mono_font(6, bold=False))
+        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+        time_w = p.fontMetrics().horizontalAdvance(time_txt) + 6
+        elided_artist = p.fontMetrics().elidedText(artist_txt, Qt.TextElideMode.ElideRight, int(max(40, inner_w - time_w)))
+        p.drawText(
+            QRectF(inner_x, 42, inner_w - time_w, 13),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            elided_artist,
+        )
+        p.setPen(QPen(qcol(C.TEXT_MED if self._duration > 0 else C.TEXT_DIM), 1))
+        p.drawText(
+            QRectF(inner_x + inner_w - time_w, 42, time_w, 13),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            time_txt,
+        )
+
+        # Thin progress bar
+        prog_y = 58.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qcol(C.BAR_BG))
+        p.drawRoundedRect(QRectF(inner_x, prog_y, inner_w, 3.0), 1.5, 1.5)
+        if self._duration > 0:
+            frac = max(0.0, min(1.0, cur_pos / self._duration))
+            fill_w = max(2.0, inner_w * frac)
+            p.setBrush(qcol(C.PRI if self._status == "PLAYING" else C.PRI_DIM))
+            p.drawRoundedRect(QRectF(inner_x, prog_y, fill_w, 3.0), 1.5, 1.5)
+
+        # Centered vertical waveform visualizer bars (matches screenshot style)
+        viz_top = 67.0
+        viz_h = 56.0
+        viz_mid = viz_top + viz_h / 2.0
+        gap = 3.0
+        bar_w = max(2.0, (inner_w - (self._bar_count - 1) * gap) / self._bar_count)
+
+        # Subtle center baseline
+        p.setPen(QPen(qcol(C.BORDER, 130), 1))
+        p.drawLine(QPointF(inner_x, viz_mid), QPointF(inner_x + inner_w, viz_mid))
+
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, val in enumerate(self._bars):
+            bh = max(4.0, val * viz_h)
+            bx = inner_x + i * (bar_w + gap)
+            by = viz_mid - bh / 2.0
+            if self._status == "PLAYING":
+                grad = QLinearGradient(bx, by, bx, by + bh)
+                grad.setColorAt(0.0, qcol(C.ACC, 240))
+                grad.setColorAt(0.5, qcol(C.GREEN, 255))
+                grad.setColorAt(1.0, qcol(C.PRI_DIM, 230))
+                p.setBrush(grad)
+            elif self._status == "PAUSED":
+                p.setBrush(qcol(C.PRI_DIM, 165))
+            else:
+                p.setBrush(qcol(C.PRI_DIM, 105))
+            p.drawRoundedRect(QRectF(bx, by, bar_w, bh), 1.2, 1.2)
 
 
 class FileDropZone(QWidget):
@@ -5816,6 +6449,11 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self._gesture_tracker = None
+        if getattr(self, "_media_matrix", None) is not None:
+            try:
+                self._media_matrix.stop()
+            except Exception:
+                pass
         self.stop_camera_stream()
         super().closeEvent(event)
 
@@ -5988,12 +6626,12 @@ class MainWindow(QMainWindow):
         c_lay.setSpacing(5)
 
         hdr = QLabel("▸  TELEMETRY")
-        hdr.setFont(_display_font(8, bold=True, spacing=1.0))
+        hdr.setFont(_display_font(9, bold=True, spacing=1.0))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; "
                           f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 3px;")
         c_lay.addWidget(hdr)
 
-        self._bar_mem = MetricBar("RAM",  C.ACC)
+        self._bar_mem = MetricBar("RAM",  C.PRI)
         self._bar_net = MetricBar("NET",  C.TEXT_MED)
         self._bar_tmp = MetricBar("TEMP", C.PRI_DIM)
 
@@ -6001,7 +6639,7 @@ class MainWindow(QMainWindow):
             c_lay.addWidget(bar)
 
         dial_hdr = QLabel("▸  LIVE LOAD")
-        dial_hdr.setFont(_display_font(8, bold=True, spacing=1.0))
+        dial_hdr.setFont(_display_font(9, bold=True, spacing=1.0))
         dial_hdr.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none; padding-top: 2px;")
         c_lay.addWidget(dial_hdr)
 
@@ -6009,13 +6647,62 @@ class MainWindow(QMainWindow):
         dial_row.setContentsMargins(0, 0, 0, 0)
         dial_row.setSpacing(6)
         self._cpu_gauge = RadialGauge("CPU", C.PRI)
-        self._gpu_gauge = RadialGauge("GPU", C.ACC)
+        self._gpu_gauge = RadialGauge("GPU", C.GREEN)
         dial_row.addWidget(self._cpu_gauge)
         dial_row.addWidget(self._gpu_gauge)
         c_lay.addLayout(dial_row)
 
+        # OS Badge Card (auto-detected, styled in green)
+        os_card = QWidget()
+        os_card.setFixedHeight(34)
+        os_card.setStyleSheet(
+            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_B}; border-radius: 3px;"
+        )
+        os_lay = QHBoxLayout(os_card)
+        os_lay.setContentsMargins(10, 2, 10, 2)
+        os_lay.setSpacing(6)
+        os_tag = QLabel("OS")
+        os_tag.setFont(_display_font(9, bold=True, spacing=1.0))
+        os_tag.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        os_lay.addWidget(os_tag)
+        os_lay.addStretch()
+        detected_os = {"Windows": "WINDOWS", "Darwin": "MACOS", "Linux": "LINUX"}.get(
+            _OS, (_OS or "UNKNOWN").upper()
+        )
+        os_badge = QLabel(detected_os)
+        os_badge.setFont(_mono_font(9, bold=True))
+        os_badge.setStyleSheet(
+            f"color: {C.GREEN}; background: {C.PRI_GHO};"
+            f"border: 1px solid {C.PRI}; border-radius: 3px; padding: 1px 8px;"
+        )
+        os_lay.addWidget(os_badge)
+        c_lay.addWidget(os_card)
+
+        # Mode Status Card (synced to current mode: STANDBY / NORMAL / MUTED, green)
+        mode_card = QWidget()
+        mode_card.setFixedHeight(44)
+        mode_card.setStyleSheet(
+            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_B}; border-radius: 3px;"
+        )
+        mode_lay = QHBoxLayout(mode_card)
+        mode_lay.setContentsMargins(10, 3, 10, 3)
+        mode_lay.setSpacing(6)
+        mode_title = QLabel("MODE")
+        mode_title.setFont(_display_font(9, bold=True, spacing=1.0))
+        mode_title.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        mode_lay.addWidget(mode_title)
+        mode_lay.addStretch()
+        self._mode_val_lbl = QLabel("NORMAL")
+        self._mode_val_lbl.setFont(_mono_font(10, bold=True))
+        self._mode_val_lbl.setStyleSheet(
+            f"color: {C.GREEN}; background: {C.PRI_GHO};"
+            f"border: 1px solid {C.GREEN}; border-radius: 3px; padding: 2px 10px;"
+        )
+        mode_lay.addWidget(self._mode_val_lbl)
+        c_lay.addWidget(mode_card)
+
         info_panel = QWidget()
-        info_panel.setFixedHeight(38)
+        info_panel.setFixedHeight(36)
         info_panel.setStyleSheet(
             f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 3px;"
         )
@@ -6024,22 +6711,15 @@ class MainWindow(QMainWindow):
         ip_lay.setSpacing(6)
 
         self._uptime_lbl = QLabel("UP --:--")
-        self._uptime_lbl.setFont(_mono_font(7, bold=True))
+        self._uptime_lbl.setFont(_mono_font(8, bold=True))
         self._uptime_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
         ip_lay.addWidget(self._uptime_lbl)
         ip_lay.addStretch()
 
         self._proc_lbl = QLabel("PROC --")
-        self._proc_lbl.setFont(_mono_font(7))
+        self._proc_lbl.setFont(_mono_font(8, bold=True))
         self._proc_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
         ip_lay.addWidget(self._proc_lbl)
-        ip_lay.addStretch()
-
-        os_name = {"Windows": "WIN", "Darwin": "MAC", "Linux": "LNX"}.get(_OS, _OS.upper())
-        os_lbl = QLabel(os_name)
-        os_lbl.setFont(_mono_font(7, bold=True))
-        os_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent; border: none;")
-        ip_lay.addWidget(os_lbl)
         c_lay.addWidget(info_panel)
 
         self._packet_flow = NetworkPacketFlowMonitor()
@@ -6058,12 +6738,12 @@ class MainWindow(QMainWindow):
         for txt, col in (
             ("CORE OK",  C.PRI),
             ("SEC LINK", C.GREEN),
-            (APP_PROTOCOL, C.TEXT_DIM),
+            (APP_PROTOCOL, C.TEXT_MED),
         ):
             lbl = QLabel(txt)
-            lbl.setFont(_mono_font(6, bold=True))
+            lbl.setFont(_mono_font(7, bold=True))
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setFixedHeight(22)
+            lbl.setFixedHeight(24)
             lbl.setStyleSheet(
                 f"color: {col}; background: {C.PANEL2};"
                 f"border: 1px solid {C.BORDER}; border-radius: 3px; padding: 0 4px;"
@@ -6105,7 +6785,7 @@ class MainWindow(QMainWindow):
 
         def _sec(txt):
             l = QLabel(f"▸  {txt}")
-            l.setFont(_display_font(8, bold=True, spacing=1.0))
+            l.setFont(_display_font(9, bold=True, spacing=1.0))
             l.setStyleSheet(f"color: {C.PRI}; background: transparent; "
                             f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 2px;")
             return l
@@ -6118,6 +6798,9 @@ class MainWindow(QMainWindow):
 
         self._log = CriticalSystemNotificationWidget()
         inner_lay.addWidget(self._log)
+
+        self._media_matrix = AudioMediaMatrixWidget()
+        inner_lay.addWidget(self._media_matrix)
 
         inner_lay.addWidget(_sec("DATA UPLINK"))
         self._drop_zone = FileDropZone()
@@ -7882,6 +8565,26 @@ class MainWindow(QMainWindow):
     def _set_listening_visual(self, enabled: bool):
         self._listening = bool(enabled)
         self._style_listen_btn()
+        self._sync_mode_card(None if enabled else "STANDBY")
+
+    def _sync_mode_card(self, state: str | None = None):
+        if not hasattr(self, "_mode_val_lbl"):
+            return
+        cur = state if state is not None else getattr(self.hud, "state", "ONLINE")
+        if cur in ("STANDBY", "SLEEPING"):
+            mode_txt = "STANDBY"
+            col = C.PRI
+        elif cur == "MUTED":
+            mode_txt = "MUTED"
+            col = C.MUTED_C
+        else:
+            mode_txt = "NORMAL"
+            col = C.GREEN
+        self._mode_val_lbl.setText(mode_txt)
+        self._mode_val_lbl.setStyleSheet(
+            f"color: {col}; background: {C.PRI_GHO};"
+            f"border: 1px solid {col}; border-radius: 3px; padding: 2px 10px;"
+        )
 
     def _style_listen_btn(self):
         if self._listening:
@@ -7949,6 +8652,7 @@ class MainWindow(QMainWindow):
                 f"color: {colour}; background: {C.PANEL2}; border: 1px solid {C.BORDER};"
                 f"border-radius: 3px; padding: 2px 8px;"
             )
+        self._sync_mode_card(state)
 
     def _check_config(self) -> bool:
         if not API_FILE.exists(): return False

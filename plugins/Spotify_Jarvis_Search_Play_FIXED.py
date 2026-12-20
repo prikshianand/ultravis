@@ -7,17 +7,25 @@ import time
 import urllib.parse
 import urllib.request
 
+from plugins import _media_history
+
 PLUGIN = {
     "name": "spotify_controller",
     "description": (
-        "Spotify Windows desktop UI controller. Searches in the app's search bar and tries to play top result. Use play_query with song title "
-        "and optionally artist to search and play; supports pause/play/next/previous, "
-        "shuffle, loop, volume, and now_playing."
+        "Spotify and Windows media controller. Searches in the Spotify desktop app and plays the top result, "
+        "controls pause/play/next/previous/shuffle/loop/volume, and reports the currently playing song "
+        "('now_playing'), the previously played song ('previous_song'), or recent song history ('history')."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "description": "play_query, pause, play, play-pause, next, previous, shuffle, loop, volume, now_playing"},
+            "action": {
+                "type": "STRING",
+                "description": (
+                    "One of: play_query, pause, play, play-pause, next, previous, shuffle, loop, "
+                    "volume, now_playing, previous_song, history"
+                ),
+            },
             "query": {"type": "STRING", "description": "Song title; include artist for accurate matching, e.g. 'Blinding Lights The Weeknd'"},
             "content_type": {"type": "STRING", "description": "track (default), playlist, album, artist"},
             "value": {"type": "STRING", "description": "volume 0-100; shuffle on/off/toggle; loop none/track/playlist"}
@@ -127,14 +135,16 @@ def _spotify_search_and_play(query):
 
     # Confirm through Windows media session if possible.
     try:
-        status = asyncio.run(_smtc_spotify_control("now_playing"))
+        status = _media_history.format_now_playing(prefer_spotify=True)
         return f"Spotify search submitted. Playback check: {status}"
     except Exception:
         return f"Search submitted for {query!r}; check Spotify desktop playback."
 
 
 async def _find_spotify_session():
-    from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as MediaManager
+    MediaManager, _ = _media_history._import_smtc()
+    if MediaManager is None:
+        return None
     manager = await MediaManager.request_async()
     sessions = manager.get_sessions()
     for session in sessions:
@@ -145,7 +155,6 @@ async def _find_spotify_session():
 
 
 async def _smtc_spotify_control(action, value=""):
-    from winsdk.windows.media import MediaPlaybackAutoRepeatMode
     session = await _find_spotify_session()
     if not session:
         return "Spotify media session not found. Start playback in Spotify once, then retry."
@@ -157,15 +166,36 @@ async def _smtc_spotify_control(action, value=""):
     if action == "play-pause":
         await session.try_toggle_play_pause_async(); return "Toggled Spotify playback."
     if action == "next":
-        await session.try_skip_next_async(); return "Skipped to next track."
+        await session.try_skip_next_async()
+        await asyncio.sleep(0.35)
+        props = await session.try_get_media_properties_async()
+        if props and props.title and not _media_history.is_ad_or_placeholder(props.title, props.artist or ""):
+            _media_history.record_song(props.title, props.artist or "", props.album_title or "", "Spotify", "PLAYING")
+            artist = f" by {props.artist}" if props.artist else ""
+            return f"Skipped to next track: '{props.title}'{artist}."
+        return "Skipped to next track."
     if action == "previous":
-        await session.try_skip_previous_async(); return "Went to previous track."
+        await session.try_skip_previous_async()
+        await asyncio.sleep(0.35)
+        props = await session.try_get_media_properties_async()
+        if props and props.title and not _media_history.is_ad_or_placeholder(props.title, props.artist or ""):
+            _media_history.record_song(props.title, props.artist or "", props.album_title or "", "Spotify", "PLAYING")
+            artist = f" by {props.artist}" if props.artist else ""
+            return f"Went to previous track: '{props.title}'{artist}."
+        return "Went to previous track."
     if action == "shuffle":
         current = bool(session.get_playback_info().is_shuffle_active)
         target = True if value.lower() == "on" else False if value.lower() == "off" else not current
         await session.try_change_shuffle_active_async(target)
         return f"Shuffle {'on' if target else 'off'}."
     if action == "loop":
+        try:
+            from winrt.windows.media import MediaPlaybackAutoRepeatMode
+        except ImportError:
+            try:
+                from winsdk.windows.media import MediaPlaybackAutoRepeatMode
+            except ImportError:
+                return "Loop mode control requires the 'winrt-Windows.Media' package."
         modes = {"none": MediaPlaybackAutoRepeatMode.NONE,
                  "track": MediaPlaybackAutoRepeatMode.TRACK,
                  "playlist": MediaPlaybackAutoRepeatMode.LIST}
@@ -175,7 +205,22 @@ async def _smtc_spotify_control(action, value=""):
     if action == "now_playing":
         props = await session.try_get_media_properties_async()
         status = session.get_playback_info().playback_status.name
-        return f"Spotify [{status}]: {props.artist} - {props.title}"
+        title = (props.title or "").strip() if props else ""
+        artist = (props.artist or props.album_artist or "").strip() if props else ""
+        album = (props.album_title or "").strip() if props else ""
+        if _media_history.is_ad_or_placeholder(title, artist):
+            last = _media_history.get_previous_song()
+            if last:
+                return (
+                    f"Spotify [{status}] is showing an ad or placeholder ({title!r}). "
+                    f"Last real song played: '{last.get('title', '')}'"
+                    + (f" by {last.get('artist')}" if last.get("artist") else "")
+                    + "."
+                )
+            return f"Spotify [{status}] is showing an ad or placeholder ({title!r}), not a song."
+        _media_history.record_song(title, artist, album, "Spotify", status)
+        artist_part = f" by {artist}" if artist else ""
+        return f"Spotify [{status}]: '{title}'{artist_part}."
     return f"Unsupported action: {action}"
 
 
@@ -198,7 +243,7 @@ def _play_uri(uri):
     # Allow the desktop client to process the URI before requesting Play.
     time.sleep(3.0)
     try:
-        asyncio.run(_smtc_spotify_control("play"))
+        _media_history.run_async(_smtc_spotify_control("play"))
     except Exception:
         pass
 
@@ -211,6 +256,15 @@ def run(parameters=None, **kwargs):
     value = str(params.get("value", "")).strip()
 
     try:
+        if action in ("now_playing", "current", "current_song", "what_is_playing", "status", "song"):
+            return _media_history.format_now_playing(prefer_spotify=True)
+
+        if action in ("previous_song", "prev_song", "last_played", "last_song", "previously_played"):
+            return _media_history.format_previous_song(prefer_spotify=True)
+
+        if action in ("history", "recent", "recent_songs", "song_history"):
+            return _media_history.format_song_history(limit=5)
+
         if action == "play_query":
             if not query:
                 return "Please say the song name."
@@ -222,6 +276,6 @@ def run(parameters=None, **kwargs):
             level = int(float(value.replace("%", "")))
             level = max(0, min(100, level))
             return f"Spotify volume set to {level}%." if _set_spotify_app_volume(level) else "Spotify audio session not found."
-        return asyncio.run(_smtc_spotify_control(action, value))
+        return _media_history.run_async(_smtc_spotify_control(action, value))
     except Exception as exc:
         return f"Spotify controller error ({type(exc).__name__}): {exc}"
