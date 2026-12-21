@@ -12,9 +12,11 @@ from plugins import _media_history
 PLUGIN = {
     "name": "spotify_controller",
     "description": (
-        "Spotify and Windows media controller. Searches in the Spotify desktop app and plays the top result, "
-        "controls pause/play/next/previous/shuffle/loop/volume, and reports the currently playing song "
-        "('now_playing'), the previously played song ('previous_song'), or recent song history ('history')."
+        "Spotify and Windows media controller. Searches in the Spotify desktop app and plays the top result "
+        "in the BACKGROUND without switching browser tabs, foreground apps, or stealing focus. "
+        "Also controls pause/play/next/previous/shuffle/loop/volume, and reports the currently playing song "
+        "('now_playing'), the previously played song ('previous_song'), or recent song history ('history'). "
+        "NEVER use browser_control or switch tabs/windows to play a song on Spotify."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -46,32 +48,46 @@ def _is_spotify_running():
         return False
 
 
-def _ensure_spotify_running():
-    """Start only the Spotify Windows executable; never use a browser/protocol fallback."""
-    if _is_spotify_running():
-        return True
+def _find_spotify_exe() -> str | None:
     local = os.environ.get("LOCALAPPDATA", "")
     roaming = os.environ.get("APPDATA", "")
-    candidates = [
+    for exe in (
         os.path.join(roaming, "Spotify", "Spotify.exe"),
         os.path.join(local, "Programs", "Spotify", "Spotify.exe"),
         os.path.join(local, "Spotify", "Spotify.exe"),
-    ]
-    for exe in candidates:
+    ):
         if os.path.isfile(exe):
-            try:
-                subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for _ in range(30):
-                    time.sleep(.5)
-                    if _is_spotify_running():
-                        return True
-            except Exception:
-                pass
-    # Store app: launch its Start-menu app entry via PowerShell Start-Process (not web URL).
+            return exe
+    return None
+
+
+def _ensure_spotify_running():
+    """Start only the Spotify Windows executable minimized/inactive; never steal focus."""
+    if _is_spotify_running():
+        return True
+    exe = _find_spotify_exe()
+    if exe:
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 7  # SW_SHOWMINNOACTIVE — start without activating/switching tabs
+            subprocess.Popen(
+                [exe, "--minimized"],
+                startupinfo=si,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            for _ in range(30):
+                time.sleep(.5)
+                if _is_spotify_running():
+                    return True
+        except Exception:
+            pass
+    # Store app: launch its Start-menu app entry minimized/inactive.
     try:
         subprocess.Popen(
             ["powershell", "-NoProfile", "-Command",
-             "Start-Process 'shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify'"],
+             "Start-Process -WindowStyle Minimized 'shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify'"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         for _ in range(30):
@@ -89,56 +105,262 @@ def _request(url, timeout=8):
         return response.read().decode("utf-8", errors="replace")
 
 
-def _spotify_search_and_play(query):
-    """
-    Search and play in Spotify desktop UI. Uses keyboard navigation:
-    Ctrl+L -> query -> Enter -> wait -> focus results -> select first track -> Enter.
-    """
-    import pyautogui
-    if not _ensure_spotify_running():
-        return "Spotify Windows app could not be launched. Open the Spotify app once and retry."
-
+def _spotify_pids() -> set[int]:
+    import csv
+    pids: set[int] = set()
     try:
-        import pygetwindow as gw
-        windows = [w for w in gw.getAllWindows()
-                   if "spotify" in (w.title or "").lower() and w.width > 250 and w.height > 250]
-        if windows:
-            win = windows[0]
-            if win.isMinimized:
-                win.restore()
-            win.activate()
-            time.sleep(.7)
+        out = subprocess.check_output(
+            ["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq Spotify.exe"],
+            stderr=subprocess.DEVNULL, text=True, timeout=5,
+        )
+        for row in csv.reader(out.splitlines()):
+            if len(row) > 1 and row[0].casefold() == "spotify.exe":
+                try:
+                    pids.add(int(row[1]))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return pids
+
+
+def _get_spotify_window(desktop):
+    pids = _spotify_pids()
+    if not pids:
+        return None
+    try:
+        windows = desktop.windows(top_level_only=True, visible_only=False)
+    except Exception:
+        return None
+    best = None
+    best_area = 0
+    for w in windows:
+        try:
+            if w.process_id() not in pids:
+                continue
+            r = w.rectangle()
+            area = max(0, r.width()) * max(0, r.height())
+            if area > best_area:
+                best = w
+                best_area = area
+        except Exception:
+            continue
+    return best
+
+
+def _invoke_btn_background(btn) -> bool:
+    """Invoke a Spotify UIA button without moving the mouse or stealing focus."""
+    try:
+        btn.invoke()
+        return True
+    except Exception:
+        pass
+    try:
+        legacy = btn.iface_legacy_iaccessible
+        if legacy is not None:
+            legacy.DoDefaultAction()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _set_value_background(edit_ctrl, text: str) -> bool:
+    """Set Spotify search input value via UIA ValuePattern (no focus steal)."""
+    try:
+        vp = edit_ctrl.iface_value
+        if vp is not None:
+            vp.SetValue(text)
+            return True
+    except Exception:
+        pass
+    try:
+        edit_ctrl.set_edit_text(text)
+        return True
+    except Exception:
+        pass
+    return False
+
+
+def _find_search_edit(win):
+    try:
+        edits = win.descendants(control_type="Edit")
+    except Exception:
+        return None
+    for ed in edits:
+        try:
+            name = (ed.window_text() or "").casefold()
+            aid = (ed.element_info.automation_id or "").casefold()
+            if "search" in name or "what do you want to play" in name or "search" in aid:
+                return ed
+        except Exception:
+            continue
+    return edits[0] if edits else None
+
+
+def _is_generic_transport_play(label_cf: str) -> bool:
+    """Exclude bottom-bar transport controls like 'Play' / 'Pause' / 'Previous'."""
+    return label_cf in ("play", "pause", "play/pause", "resume", "previous", "next")
+
+
+def _find_result_play_button(win, query: str):
+    """Find the best Play button matching the query in Spotify search results."""
+    tokens = [t for t in re.findall(r"[a-z0-9]+", query.casefold()) if len(t) >= 2]
+    try:
+        buttons = win.descendants(control_type="Button")
+    except Exception:
+        return None
+
+    scored = []
+    for btn in buttons:
+        try:
+            if not btn.is_enabled():
+                continue
+            label = (btn.window_text() or "").strip()
+            if not label:
+                try:
+                    label = (btn.element_info.name or "").strip()
+                except Exception:
+                    pass
+            lcf = label.casefold()
+            if not lcf.startswith("play") or _is_generic_transport_play(lcf):
+                continue
+            # Prefer buttons whose label mentions query words (e.g. "Play Kali Hoodie by Bohemia")
+            score = sum(1 for t in tokens if t in lcf)
+            if "top result" in lcf:
+                score += 2
+            scored.append((score, len(label), label, btn))
+        except Exception:
+            continue
+
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+    return scored[0][2], scored[0][3]
+
+
+def _restore_foreground(hwnd: int):
+    if not hwnd:
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        if user32.GetForegroundWindow() != hwnd:
+            user32.SetForegroundWindow(hwnd)
     except Exception:
         pass
 
-    # Avoid typing into Jarvis/another app if Spotify cannot be foregrounded.
-    time.sleep(.8)
-    pyautogui.hotkey("ctrl", "l")
-    time.sleep(.35)
-    pyautogui.hotkey("ctrl", "a")
-    pyautogui.write(query, interval=.035)
-    pyautogui.press("enter")
-    time.sleep(5.5)  # wait for Spotify search results to render
 
-    # Navigate into results and activate the first result; Spotify's Enter
-    # activates a focused row/card. The earlier code pressed Enter without
-    # selecting a track reliably.
-    pyautogui.press("tab")
-    time.sleep(.25)
-    pyautogui.press("down")
-    time.sleep(.25)
-    pyautogui.press("enter")
-    time.sleep(1.2)
-    # If the focused result opened its page rather than playing, Space toggles playback.
-    pyautogui.press("space")
-    time.sleep(.8)
-
-    # Confirm through Windows media session if possible.
+def _navigate_spotify_search_bg(query: str, prev_hwnd: int):
+    """Ask Spotify to open a search view via --uri without keeping focus away from user's tab."""
+    exe = _find_spotify_exe()
+    uri = f"spotify:search:{urllib.parse.quote(query)}"
     try:
-        status = _media_history.format_now_playing(prefer_spotify=True)
-        return f"Spotify search submitted. Playback check: {status}"
+        if exe:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+            subprocess.Popen(
+                [exe, f"--uri={uri}"],
+                startupinfo=si,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            os.startfile(uri)
     except Exception:
-        return f"Search submitted for {query!r}; check Spotify desktop playback."
+        pass
+    # Immediately guard the user's active window/tab so Spotify doesn't steal focus
+    for _ in range(6):
+        time.sleep(0.12)
+        _restore_foreground(prev_hwnd)
+
+
+def _spotify_search_and_play(query):
+    """
+    Search and play in Spotify desktop app completely in the BACKGROUND:
+      - Never calls win.activate() or win.restore()
+      - Never uses pyautogui keyboard shortcuts or mouse clicks
+      - Never switches your browser or active tab
+    """
+    import ctypes
+    user32 = ctypes.windll.user32
+    prev_hwnd = user32.GetForegroundWindow()
+
+    if not _ensure_spotify_running():
+        return "Spotify Windows app could not be launched. Open the Spotify app once and retry."
+    _restore_foreground(prev_hwnd)
+
+    try:
+        import pythoncom
+    except ImportError:
+        pythoncom = None
+
+    try:
+        from pywinauto import Desktop
+    except ImportError:
+        return "Spotify background playback requires pywinauto. Install it with: pip install pywinauto"
+
+    com_inited = False
+    try:
+        if pythoncom is not None:
+            pythoncom.CoInitialize()
+            com_inited = True
+
+        desktop = Desktop(backend="uia")
+        win = _get_spotify_window(desktop)
+
+        used_bg_value = False
+        if win is not None:
+            search_edit = _find_search_edit(win)
+            if search_edit is not None and _set_value_background(search_edit, query):
+                used_bg_value = True
+
+        # Fallback: trigger spotify:search:<query> while restoring user's foreground window
+        if not used_bg_value:
+            _navigate_spotify_search_bg(query, prev_hwnd)
+            win = _get_spotify_window(desktop)
+
+        # Wait briefly and poll for the matching Play button in the background
+        played_label = None
+        for _ in range(10):
+            time.sleep(0.45)
+            _restore_foreground(prev_hwnd)
+            win = win or _get_spotify_window(desktop)
+            if win is None:
+                continue
+            found = _find_result_play_button(win, query)
+            if found:
+                label, btn = found
+                if _invoke_btn_background(btn):
+                    played_label = label
+                    break
+
+        _restore_foreground(prev_hwnd)
+        time.sleep(0.9)
+
+        if played_label:
+            try:
+                status = _media_history.format_now_playing(prefer_spotify=True)
+                return f"Playing '{query}' on Spotify in the background ({played_label}) without switching your tab. {status}"
+            except Exception:
+                return f"Playing '{query}' on Spotify in the background ({played_label}) without switching your tab."
+
+        # If Spotify opened the search page in background but didn't expose a Play button label yet,
+        # report honestly instead of claiming playback started.
+        return (
+            f"Searched '{query}' in Spotify in the background without switching your tab, "
+            f"but could not find a background Play button to start it automatically."
+        )
+    except Exception as exc:
+        _restore_foreground(prev_hwnd)
+        return f"Spotify background play error ({type(exc).__name__}): {exc}"
+    finally:
+        if com_inited and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
 
 async def _find_spotify_session():

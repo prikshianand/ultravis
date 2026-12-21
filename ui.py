@@ -19,18 +19,33 @@ if platform.system() == "Windows":
 else:
     _WIN_HIDE: dict = {}
 
+# Silence Qt's verbose ffmpeg stream banner (which includes signed stream URLs).
+os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia.*=false")
+
 from PyQt6.QtCore import (
-    QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
-    QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal,
+    QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPoint,
+    QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
+    QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
+# Mark LV: Video playback for the HUD (part of PyQt6, graceful if plugins absent).
+try:
+    from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PyQt6.QtMultimediaWidgets import QGraphicsVideoItem
+    HAVE_VIDEO = True
+except Exception as _e:            # noqa: BLE001 - reported, never fatal
+    QAudioOutput = QMediaPlayer = QGraphicsVideoItem = None
+    HAVE_VIDEO = False
+    print(f"[Video] playback unavailable ({_e}) — the HUD will not show video.")
+
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QGraphicsScene, QGraphicsView,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
 
@@ -161,6 +176,44 @@ _HUE_LINKED = (
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
 DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
+
+# Dedicated electric neon-red palette for Spider Mode (distinct hex per key for lossless round-trip)
+_SPIDER_PALETTE: dict[str, str] = {
+    "BG":       "#050102",
+    "PANEL":    "#0c0204",
+    "PANEL2":   "#140307",
+    "BORDER":   "#4a0614",
+    "BORDER_B": "#ff1a47",
+    "BORDER_A": "#9e0423",
+    "PRI":      "#ff073a",
+    "PRI_DIM":  "#a80024",
+    "PRI_GHO":  "#2b040c",
+    "ACC":      "#ff2452",
+    "ACC2":     "#ff453a",
+    "GREEN":    "#ff0038",
+    "GREEN_D":  "#b30028",
+    "RED":      "#ff1744",
+    "MUTED_C":  "#ff6b81",
+    "TEXT":     "#ffd6de",
+    "TEXT_DIM": "#a64458",
+    "TEXT_MED": "#e37289",
+    "WHITE":    "#fff0f3",
+    "DARK":     "#040102",
+    "BAR_BG":   "#1f0409",
+}
+_ALL_COLOR_KEYS = tuple(_SPIDER_PALETTE.keys())
+
+
+def snapshot_full_palette() -> dict[str, str]:
+    """Snapshot every colour attribute on class C."""
+    return {k: getattr(C, k) for k in _ALL_COLOR_KEYS}
+
+
+def apply_full_palette(palette: dict[str, str]) -> None:
+    """Apply an explicit colour dict directly onto class C."""
+    for k, v in palette.items():
+        if hasattr(C, k):
+            setattr(C, k, v)
 
 
 def apply_ui_accent(accent_hex: str) -> bool:
@@ -708,6 +761,7 @@ class HudCanvas(QWidget):
         self.speaking = False
         self.state    = "INITIALISING"
         self._assistant_name = assistant_name
+        self._spider_mode = False
         self._uploaded_image: QPixmap | None = None
         self._uploaded_image_name = ""
 
@@ -1234,6 +1288,14 @@ class HudCanvas(QWidget):
             return qcol(C.RED), qcol(C.ACC2)
         if self.muted:
             return qcol(C.PRI_DIM), qcol(C.MUTED_C)
+        if self._spider_mode:
+            if self.speaking:
+                return qcol("#ff073a"), qcol("#ff3860")
+            if self.state in ("THINKING", "PROCESSING"):
+                return qcol("#ff453a"), qcol("#ff0038")
+            if self.state == "LISTENING":
+                return qcol("#ff073a"), qcol("#ff0038")
+            return qcol("#a80024"), qcol("#ff073a")
         if self.speaking:
             return qcol(C.PRI), qcol(C.ACC)
         if self.state in ("THINKING", "PROCESSING"):
@@ -1369,10 +1431,10 @@ class HudCanvas(QWidget):
         p.drawLine(QLineF(cx, cy - inner * 0.52, cx, cy - inner * 0.22))
         p.drawLine(QLineF(cx, cy + inner * 0.22, cx, cy + inner * 0.52))
 
-        # ── 8. Geometric ULTRAVIS Identity in Core (shatters in standby) ─────
+        # ── 8. Geometric ULTRAVIS / SPIDERVIS Identity in Core (shatters in standby) ──
         brk = self._title_break
         if brk < 1.0:
-            name = self._assistant_name or "ULTRAVIS"
+            name = "SPIDERVIS" if getattr(self, "_spider_mode", False) else (self._assistant_name or "ULTRAVIS")
             if name:
                 space = max(1.4, r * 0.022)
                 fsz = max(10, int(min(r * 0.112,
@@ -5722,11 +5784,15 @@ class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
     _listening_sig  = pyqtSignal(bool)       # core listening authority changed
+    _spider_sig     = pyqtSignal(bool)       # Spider Mode toggled (True=SPIDERVIS, False=NORMAL)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
+    _video_open_sig  = pyqtSignal(str, str, bool, str)  # video, title, muted, audio
+    _video_close_sig = pyqtSignal()
+    _video_mute_sig  = pyqtSignal(bool)
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
@@ -5771,6 +5837,7 @@ class MainWindow(QMainWindow):
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self.on_listening_toggle = None     # callable: () -> bool — LISTENING <-> STANDBY
+        self.on_mode_toggle      = None     # callable: () -> bool — NORMAL <-> SPIDER
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
@@ -5781,6 +5848,8 @@ class MainWindow(QMainWindow):
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
         self._listening        = True
+        self._spider_mode      = False
+        self._normal_palette: dict[str, str] | None = None
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -5842,10 +5911,96 @@ class MainWindow(QMainWindow):
         )
         _cam_v.addWidget(self._cam_live_lbl, stretch=1)
 
-        # Stack: 0 = animated HUD, 1 = live camera
+        # ── Mark LV: Video surface (shares center stack with HUD & camera) ──
+        self._video_split = False
+        self._video_auto_muted = False
+        self._video_on = False
+        self._video_cont = QWidget()
+        self._video_cont.setStyleSheet(f"background: {C.BG};")
+        _vid_v = QVBoxLayout(self._video_cont)
+        _vid_v.setContentsMargins(8, 6, 8, 8)
+        _vid_v.setSpacing(4)
+
+        _vid_hdr = QHBoxLayout()
+        self._video_title = QLabel("▶  VIDEO")
+        self._video_title.setFont(_mono_font(9, bold=True))
+        self._video_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        _vid_hdr.addWidget(self._video_title)
+        _vid_hdr.addStretch()
+
+        def _vid_btn(text: str) -> QPushButton:
+            b = QPushButton(text)
+            b.setFont(_mono_font(8, bold=True))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(f"""
+                QPushButton {{
+                    color: {C.TEXT_DIM}; background: transparent;
+                    border: none; padding: 2px 6px;
+                }}
+                QPushButton:hover {{ color: {C.PRI}; }}
+            """)
+            return b
+
+        self._video_mute_btn = _vid_btn("🔇  SOUND OFF")
+        self._video_mute_btn.clicked.connect(self._toggle_video_mute)
+        _vid_hdr.addWidget(self._video_mute_btn)
+
+        _vid_x = _vid_btn("✕  CLOSE")
+        _vid_x.clicked.connect(self.stop_video)
+        _vid_hdr.addWidget(_vid_x)
+        _vid_v.addLayout(_vid_hdr)
+
+        if HAVE_VIDEO:
+            self._video_scene = QGraphicsScene(self)
+            self._video_item = QGraphicsVideoItem()
+            self._video_scene.addItem(self._video_item)
+            self._video_widget = QGraphicsView(self._video_scene)
+            self._video_widget.setStyleSheet("background: #000; border: none;")
+            self._video_widget.setFrameShape(QGraphicsView.Shape.NoFrame)
+            self._video_widget.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._video_widget.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._video_widget.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            )
+            _vid_v.addWidget(self._video_widget, stretch=1)
+
+            self._video_audio = QAudioOutput()
+            self._video_audio.setMuted(True)
+            self._video_player = QMediaPlayer()
+            self._video_player.setVideoOutput(self._video_item)
+            self._video_item.nativeSizeChanged.connect(self._fit_video)
+            self._video_player.setAudioOutput(self._video_audio)
+            self._video_player.errorOccurred.connect(self._on_video_error)
+
+            self._video_sound = QMediaPlayer()
+            self._video_sound_out = QAudioOutput()
+            self._video_sound_out.setMuted(True)
+            self._video_sound.setAudioOutput(self._video_sound_out)
+
+            self._video_sync = QTimer(self)
+            self._video_sync.setInterval(1000)
+            self._video_sync.timeout.connect(self._sync_video_sound)
+        else:
+            self._video_scene = None
+            self._video_item = None
+            self._video_widget = None
+            self._video_player = None
+            self._video_audio = None
+            self._video_sound = None
+            self._video_sound_out = None
+            self._video_sync = None
+            _miss = QLabel("Video playback is not available in this Qt install.")
+            _miss.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            _miss.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+            _vid_v.addWidget(_miss, stretch=1)
+
+        # Stack: 0 = animated HUD, 1 = live camera, 2 = video
         self._hud_cam_stack = QStackedWidget()
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
+        self._hud_cam_stack.addWidget(self._video_cont)
 
         # Center Column: Radial Core + Bottom Dock (CYBER-TERMINAL, SPATIAL MAPS & UNIFIED CONTROLS)
         center_container = QWidget()
@@ -5913,6 +6068,7 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._cyber_terminal.add_log_line)
         self._state_sig.connect(self._apply_state)
         self._listening_sig.connect(self._set_listening_visual)
+        self._spider_sig.connect(self._set_spider_visual)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(lambda: self._log.append_log("ERR: Gemini API key missing or invalid — check config/api_keys.json or GEMINI_API_KEY."))
         self._camera_sig.connect(self._show_camera_frame)
@@ -5920,6 +6076,9 @@ class MainWindow(QMainWindow):
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
+        self._video_open_sig.connect(self._on_video_open)
+        self._video_close_sig.connect(self._on_video_close)
+        self._video_mute_sig.connect(self._on_video_mute)
         self._clipboard_sig.connect(self._show_clipboard_panel)
         self._wake_dl_sig.connect(self._on_wake_install_done)
         self._quiz_sig.connect(self._show_quiz)
@@ -6036,6 +6195,123 @@ class MainWindow(QMainWindow):
 
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()
+
+    # ── Mark LV: Video in the HUD area ────────────────────────────────────────
+    def _on_video_open(self, source: str, title: str, muted: bool,
+                       audio_source: str = "") -> None:
+        if not HAVE_VIDEO or not self._video_player:
+            self.write_log("SYS: Video playback is not available in this Qt install.")
+            return
+        self._cam_stop.set()
+        self._video_title.setText(f"▶  {(title or 'VIDEO')[:44].upper()}")
+        self._video_split = bool(audio_source)
+        self._set_video_muted(bool(muted))
+
+        url = (QUrl.fromLocalFile(source) if Path(source).exists()
+               else QUrl(source))
+        self._video_player.setSource(url)
+        if self._video_split:
+            self._video_sound.setSource(QUrl(audio_source))
+        self._hud_cam_stack.setCurrentIndex(2)
+        self._video_on = True
+        self._sync_mic_for_video()
+        self._video_player.play()
+        if self._video_split:
+            self._video_sound.play()
+            self._video_sync.start()
+
+    def _fit_video(self, *_a) -> None:
+        if not (self._video_item and self._video_widget):
+            return
+        try:
+            native = self._video_item.nativeSize()
+            if native.isEmpty():
+                return
+            view = self._video_widget.viewport().size()
+            scale = min(view.width() / native.width(),
+                        view.height() / native.height())
+            w, h = native.width() * scale, native.height() * scale
+            self._video_item.setSize(QSizeF(w, h))
+            self._video_scene.setSceneRect(0, 0, w, h)
+            self._video_widget.centerOn(self._video_item)
+        except Exception:
+            pass
+
+    def _on_video_close(self) -> None:
+        if self._video_sync:
+            self._video_sync.stop()
+        for p in (self._video_player, self._video_sound):
+            if p:
+                p.stop()
+                p.setSource(QUrl())
+        self._video_split = False
+        self._video_on = False
+        self._hud_cam_stack.setCurrentIndex(0)
+        self._sync_mic_for_video()
+
+    def _set_video_muted(self, muted: bool) -> None:
+        muted = bool(muted)
+        if self._video_audio:
+            self._video_audio.setMuted(muted)
+        if self._video_sound_out:
+            self._video_sound_out.setMuted(muted)
+        self._sync_video_mute_btn()
+        self._sync_mic_for_video()
+
+    def _on_video_mute(self, muted: bool) -> None:
+        self._set_video_muted(muted)
+
+    def _sync_mic_for_video(self) -> None:
+        sound_on = bool(
+            self._video_on
+            and (
+                (self._video_split and self._video_sound_out and not self._video_sound_out.isMuted())
+                or (not self._video_split and self._video_audio and not self._video_audio.isMuted())
+            )
+        )
+        if sound_on and not self._muted:
+            self._video_auto_muted = True
+            self._set_muted(True, "The video's sound is on — silence it, close it, or press F4 to talk. Typing still works.")
+        elif not sound_on and self._video_auto_muted:
+            self._video_auto_muted = False
+            self._set_muted(False, "The video is quiet again.")
+
+    def _sync_video_sound(self) -> None:
+        if not (self._video_split and self._video_sound and self._video_player):
+            return
+        try:
+            if self._video_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                return
+            drift = self._video_sound.position() - self._video_player.position()
+            if abs(drift) > 300:
+                self._video_sound.setPosition(self._video_player.position())
+        except Exception:
+            pass
+
+    def _sync_video_mute_btn(self) -> None:
+        out = self._video_sound_out if self._video_split else self._video_audio
+        muted = bool(out and out.isMuted())
+        self._video_mute_btn.setText("🔇  SOUND OFF" if muted else "🔊  SOUND ON")
+
+    def _toggle_video_mute(self) -> None:
+        out = self._video_sound_out if self._video_split else self._video_audio
+        if out:
+            self._set_video_muted(not out.isMuted())
+
+    def _on_video_error(self, *_a) -> None:
+        err = ""
+        try:
+            err = self._video_player.errorString()
+        except Exception:
+            pass
+        self.write_log(f"SYS: The video could not be played{(' — ' + err) if err else ''}.")
+        self._on_video_close()
+
+    def stop_video(self) -> None:
+        self._video_close_sig.emit()
+
+    def video_is_playing(self) -> bool:
+        return bool(self._video_on)
 
     # ------------------------------------------------------------------
     # Icon generation — arc-reactor style, rendered with Pillow
@@ -6400,6 +6676,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_video()
         cw = self.centralWidget()
         if self._overlay and self._overlay.isVisible():
             ow, oh = 460, 390
@@ -6678,7 +6955,7 @@ class MainWindow(QMainWindow):
         os_lay.addWidget(os_badge)
         c_lay.addWidget(os_card)
 
-        # Mode Status Card (synced to current mode: STANDBY / NORMAL / MUTED, green)
+        # Mode Status Card (synced to current mode: NORMAL / SPIDER / STANDBY / MUTED; click to toggle Spider Mode)
         mode_card = QWidget()
         mode_card.setFixedHeight(44)
         mode_card.setStyleSheet(
@@ -6692,12 +6969,15 @@ class MainWindow(QMainWindow):
         mode_title.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
         mode_lay.addWidget(mode_title)
         mode_lay.addStretch()
-        self._mode_val_lbl = QLabel("NORMAL")
+        self._mode_val_lbl = QPushButton("NORMAL")
         self._mode_val_lbl.setFont(_mono_font(10, bold=True))
+        self._mode_val_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mode_val_lbl.setToolTip("Click to switch between NORMAL and SPIDER mode")
         self._mode_val_lbl.setStyleSheet(
             f"color: {C.GREEN}; background: {C.PRI_GHO};"
             f"border: 1px solid {C.GREEN}; border-radius: 3px; padding: 2px 10px;"
         )
+        self._mode_val_lbl.clicked.connect(self._on_mode_btn_clicked)
         mode_lay.addWidget(self._mode_val_lbl)
         c_lay.addWidget(mode_card)
 
@@ -8544,15 +8824,22 @@ class MainWindow(QMainWindow):
             self.on_interrupt()
 
     def _toggle_mute(self):
-        self._muted = not self._muted
-        self.hud.muted = self._muted
+        self._video_auto_muted = False
+        self._set_muted(not self._muted)
+
+    def _set_muted(self, muted: bool, note: str = ""):
+        muted = bool(muted)
+        if muted == self._muted:
+            return
+        self._muted = muted
+        self.hud.muted = muted
         self._style_mute_btn()
-        if self._muted:
+        if muted:
             self._apply_state("MUTED")
-            self._log.append_log("SYS: Microphone muted.")
+            self._log.append_log("SYS: Microphone muted." + (f" {note}" if note else ""))
         else:
             self._apply_state("LISTENING" if self._listening else "STANDBY")
-            self._log.append_log("SYS: Microphone active.")
+            self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
 
     def _toggle_listening(self):
         """GUI/hotkey entry point; the core owns the actual state transition."""
@@ -8561,6 +8848,46 @@ class MainWindow(QMainWindow):
                 self.on_listening_toggle()
             except Exception as e:
                 self._log.append_log(f"ERR: Could not change listening mode: {e}")
+
+    def _on_mode_btn_clicked(self):
+        """GUI MODE badge click: delegate to core if wired, else toggle locally."""
+        if self.on_mode_toggle:
+            try:
+                self.on_mode_toggle()
+            except Exception as e:
+                self._log.append_log(f"ERR: Could not change operating mode: {e}")
+        else:
+            self._set_spider_visual(not self._spider_mode)
+
+    def _set_spider_visual(self, enabled: bool):
+        enabled = bool(enabled)
+        if enabled == self._spider_mode:
+            self._sync_mode_card()
+            return
+        old = snapshot_full_palette()
+        if enabled:
+            self._normal_palette = old
+            apply_full_palette(_SPIDER_PALETTE)
+        else:
+            restore = self._normal_palette or {k: getattr(C, k) for k in _ALL_COLOR_KEYS}
+            apply_full_palette(restore)
+            self._normal_palette = None
+
+        self._spider_mode = enabled
+        self.hud._spider_mode = enabled
+        new = snapshot_full_palette()
+        retheme_all_widgets(old, new)
+
+        display = "SPIDERVIS" if enabled else (self._assistant_name.upper() or "ULTRAVIS")
+        if hasattr(self, "_title_lbl"):
+            self._title_lbl.setText(display)
+        self.setWindowTitle(f"{display} — {APP_VERSION}")
+
+        self.hud._grid_cache = None
+        self.hud.update()
+        self._style_listen_btn()
+        self._apply_state(getattr(self.hud, "state", "ONLINE"))
+        self._sync_mode_card()
 
     def _set_listening_visual(self, enabled: bool):
         self._listening = bool(enabled)
@@ -8571,7 +8898,17 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_mode_val_lbl"):
             return
         cur = state if state is not None else getattr(self.hud, "state", "ONLINE")
-        if cur in ("STANDBY", "SLEEPING"):
+        if self._spider_mode:
+            if cur == "MUTED":
+                mode_txt = "MUTED"
+                col = C.MUTED_C
+            elif cur in ("STANDBY", "SLEEPING"):
+                mode_txt = "SPIDER STB"
+                col = C.TEXT_MED
+            else:
+                mode_txt = "SPIDER"
+                col = "#ff073a"
+        elif cur in ("STANDBY", "SLEEPING"):
             mode_txt = "STANDBY"
             col = C.PRI
         elif cur == "MUTED":
@@ -8589,10 +8926,11 @@ class MainWindow(QMainWindow):
     def _style_listen_btn(self):
         if self._listening:
             self._listen_btn.setText("LISTEN: ON [CTRL+B]")
+            hover_bg = "#3d0611" if self._spider_mode else "#0a2e20"
             self._listen_btn.setStyleSheet(f"""
                 QPushButton {{ background: {C.PRI_GHO}; color: {C.GREEN};
                     border: 1px solid {C.GREEN}; border-radius: 3px; padding: 0 10px; }}
-                QPushButton:hover {{ background: #0a2e20; }}
+                QPushButton:hover {{ background: {hover_bg}; }}
                 QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
             """)
         else:
@@ -8923,6 +9261,24 @@ class JarvisUI:
         """Thread-safe: show a webcam frame in the small overlay (screen captures)."""
         self._win._camera_sig.emit(img_bytes)
 
+    def show_video(self, source: str, title: str = "", muted: bool = True,
+                   audio_source: str = "") -> None:
+        """Thread-safe: play a video inside the centre HUD stack (Mark LV)."""
+        self._win._video_open_sig.emit(
+            str(source or ""), str(title or ""), bool(muted), str(audio_source or "")
+        )
+
+    def stop_video(self) -> None:
+        """Thread-safe: close the video and return the HUD to the core/avatar."""
+        self._win._video_close_sig.emit()
+
+    def set_video_muted(self, muted: bool) -> None:
+        """Thread-safe: mute or unmute the active video."""
+        self._win._video_mute_sig.emit(bool(muted))
+
+    def video_is_playing(self) -> bool:
+        return bool(self._win.video_is_playing())
+
     def start_camera_stream(self) -> None:
         """Thread-safe: start live camera feed in the full HUD area."""
         self._win.start_camera_stream()
@@ -8933,7 +9289,23 @@ class JarvisUI:
 
     @property
     def assistant_name(self) -> str:
-        return self._win._assistant_name
+        return "SPIDERVIS" if self._win._spider_mode else self._win._assistant_name
+
+    @property
+    def spider_mode(self) -> bool:
+        return bool(self._win._spider_mode)
+
+    @property
+    def on_mode_toggle(self):
+        return self._win.on_mode_toggle
+
+    @on_mode_toggle.setter
+    def on_mode_toggle(self, cb):
+        self._win.on_mode_toggle = cb
+
+    def set_spider_mode(self, enabled: bool) -> None:
+        """Thread-safe: switch UI between Normal (ULTRAVIS) and Spider (SPIDERVIS) mode."""
+        self._win._spider_sig.emit(bool(enabled))
 
     def start_speaking(self):
         self.set_state("SPEAKING")

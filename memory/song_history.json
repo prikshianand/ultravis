@@ -1,21 +1,5 @@
 [
   {
-    "title": "Shri Krishna Govind Hare Murari",
-    "artist": "Jubin Nautiyal",
-    "album": "Shri Krishna Govind Hare Murari",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-19 19:26:10"
-  },
-  {
-    "title": "Deva Shree Ganesha",
-    "artist": "Ajay-Atul",
-    "album": "Agneepath (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-19 20:39:25"
-  },
-  {
     "title": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
     "artist": "Mithoon",
     "album": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
@@ -286,5 +270,133 @@
     "source": "SPOTIFY",
     "status": "PAUSED",
     "timestamp": "2026-12-20 18:39:05"
+  },
+  {
+    "title": "Aasan Nahin Yahan",
+    "artist": "Arijit Singh",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-20 22:43:37"
+  },
+  {
+    "title": "Mere Ghar Ram Aaye Hain",
+    "artist": "Jubin Nautiyal",
+    "album": "Mere Ghar Ram Aaye Hain",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-21 17:59:13"
+  },
+  {
+    "title": "Ishq Jalakar - Karvaan",
+    "artist": "Shashwat Sachdev",
+    "album": "Dhurandhar",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-21 18:16:25"
+  },
+  {
+    "title": "Kaali Hoodie",
+    "artist": "13 Jaap",
+    "album": "Kaali Hoodie",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:16:56"
+  },
+  {
+    "title": "Eyes on Me",
+    "artist": "Sidhu Moose Wala",
+    "album": "Eyes on Me",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:17:47"
+  },
+  {
+    "title": "Barota",
+    "artist": "Sidhu Moose Wala",
+    "album": "Barota",
+    "source": "Spotify",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:18:22"
+  },
+  {
+    "title": "Humnava Mere",
+    "artist": "Jubin Nautiyal",
+    "album": "Humnava Mere",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:18:42"
+  },
+  {
+    "title": "Dil Ibaadat",
+    "artist": "Pritam",
+    "album": "Tum Mile (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:25:10"
+  },
+  {
+    "title": "Milne Hai Mujhse Aayi (From \"Aashiqui 2\")",
+    "artist": "Arijit Singh",
+    "album": "Arijit Singh Broken Strings",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:30:39"
+  },
+  {
+    "title": "Sunn Raha Hai",
+    "artist": "Ankit Tiwari",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 18:54:12"
+  },
+  {
+    "title": "Pehle Bhi Main",
+    "artist": "Vishal Mishra",
+    "album": "ANIMAL",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:03:31"
+  },
+  {
+    "title": "LISTEN NOW",
+    "artist": "Vidyasagar",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:07:41"
+  },
+  {
+    "title": "Bekhayali (From \"Kabir Singh\")",
+    "artist": "Sachet Tandon",
+    "album": "Bekhayali (From \"Kabir Singh\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:08:38"
+  },
+  {
+    "title": "Pal",
+    "artist": "Javed-Mohsin",
+    "album": "Pal",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:14:42"
+  },
+  {
+    "title": "Khairiyat",
+    "artist": "Pritam",
+    "album": "Chhichhore",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:19:50"
+  },
+  {
+    "title": "Mast Magan (From \"2 States)",
+    "artist": "Arijit Singh",
+    "album": "Love Dose Arijit Singh",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-21 19:24:31"
   }
 ]

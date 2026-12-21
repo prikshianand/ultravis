@@ -438,4 +438,38 @@ def get_hud_style() -> str:
 def save_hud_style(style: str) -> None:
     """Persist the selected HUD visual style ('core' or 'face')."""
     s = str(style or "").strip().lower()
-    _patch_config(hud_style=s if s in HUD_STYLES else "core")
+    _patch_config(hud_style=s if s in HUD_STYLES else "core")
+
+
+# ── Mark LV: Speaker verification (voice-only recognition) ────────────────────
+def get_voice_verify_enabled() -> bool:
+    """Return True if incoming mic audio should be gated to the enrolled voice."""
+    return bool(load_api_keys().get("voice_verify_enabled", False))
+
+
+def save_voice_verify_enabled(enabled: bool) -> None:
+    _patch_config(voice_verify_enabled=bool(enabled))
+
+
+def get_voice_verify_threshold() -> float:
+    """Cosine similarity threshold in [0.0, 1.0] for speaker verification."""
+    try:
+        v = float(load_api_keys().get("voice_verify_threshold", 0.70))
+        return max(0.30, min(0.95, v))
+    except Exception:
+        return 0.70
+
+
+def save_voice_verify_threshold(threshold: float) -> None:
+    t = max(0.30, min(0.95, float(threshold)))
+    _patch_config(voice_verify_threshold=round(t, 3))
+
+
+# ── Mark LV: Voice barge-in (interrupt while speaking) ────────────────────────
+def get_voice_barge_in_enabled() -> bool:
+    """Return True if speaking over the assistant should interrupt playback."""
+    return bool(load_api_keys().get("voice_barge_in_enabled", True))
+
+
+def save_voice_barge_in_enabled(enabled: bool) -> None:
+    _patch_config(voice_barge_in_enabled=bool(enabled))

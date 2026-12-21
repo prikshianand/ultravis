@@ -72,8 +72,10 @@ from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
-    get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
+    get_wake_word_enabled, save_wake_word_enabled, get_input_device, get_output_device,
+    get_voice_verify_enabled, get_voice_verify_threshold, get_voice_barge_in_enabled,
 )
+from core                      import gemini as _gemini
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
@@ -84,6 +86,7 @@ from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
 )
+from core.speaker_verify       import SpeakerVerifier
 from core.hotkey               import ToggleHotkey
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
@@ -405,6 +408,25 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "set_mode",
+        "description": (
+            "Switch operating mode between 'normal' (ULTRAVIS, coding disabled) and "
+            "'spider' (SPIDERVIS, neon red theme, full coding unlocked). Call this "
+            "whenever the user asks to switch to, activate, enable, enter, exit, or "
+            "disable Spider Mode or Normal Mode."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {
+                    "type": "STRING",
+                    "description": "'normal' or 'spider'",
+                },
+            },
+            "required": ["mode"],
+        },
+    },
+    {
         "name": "manage_monitor",
         "description": (
             "Add, remove, or list background monitoring topics. "
@@ -601,6 +623,7 @@ class JarvisLive:
         # It intentionally sits above mute, push-to-talk, and wake-word sleep:
         # STANDBY must not even feed the local wake detector.
         self._listening            = True
+        self._spider_mode          = False
         self._listen_gate          = threading.Event()
         self._listen_gate.set()
         self._listen_async_event: asyncio.Event | None = None
@@ -620,6 +643,19 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        # Mark LV: voice barge-in (interrupt by speaking over the assistant)
+        self._barge_in_enabled     = get_voice_barge_in_enabled()
+        self._barge_hits           = 0
+        # Mark LV: optional local speaker verification (voice-only recognition)
+        self._speaker_verifier: SpeakerVerifier | None = None
+        if get_voice_verify_enabled():
+            sv = SpeakerVerifier(
+                threshold=get_voice_verify_threshold(),
+                sample_rate=SEND_SAMPLE_RATE,
+                logger=lambda msg: print(msg),
+            )
+            if sv.start():
+                self._speaker_verifier = sv
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -640,6 +676,7 @@ class JarvisLive:
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self.ui.on_listening_toggle = self._ui_listening_toggle
+        self.ui.on_mode_toggle      = self._ui_mode_toggle
         self._listen_hotkey = ToggleHotkey(self._ui_listening_toggle)
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
@@ -793,6 +830,27 @@ class JarvisLive:
 
     def _ui_listening_toggle(self) -> bool:
         return self.set_listening(not self._listening, reason="GUI control")
+
+    def set_spider_mode(self, enabled: bool, reason: str = "command", reconnect: bool = True) -> bool:
+        """Switch between Normal Mode (ULTRAVIS, coding disabled) and Spider Mode (SPIDERVIS, neon red, coding unlocked)."""
+        enabled = bool(enabled)
+        if enabled == self._spider_mode:
+            self.ui.set_spider_mode(enabled)
+            return self._spider_mode
+        self._spider_mode = enabled
+        self.ui.set_spider_mode(enabled)
+        self.ui.write_log(
+            f"SYS: {'SPIDER MODE enabled (SPIDERVIS — neon red, coding unlocked)' if enabled else 'NORMAL MODE enabled (ULTRAVIS — coding locked)'} — {reason}."
+        )
+        if reconnect:
+            self.request_reconnect(
+                keep_context=True,
+                reason="spider mode" if enabled else "normal mode",
+            )
+        return self._spider_mode
+
+    def _ui_mode_toggle(self) -> bool:
+        return self.set_spider_mode(not self._spider_mode, reason="GUI control")
 
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
@@ -1002,6 +1060,21 @@ class JarvisLive:
         elif any(p in low for p in ("open any news", "open news in full screen", "open news", "expand news", "fullscreen news")):
             self.ui.open_news_fullscreen(0)
 
+        if any(p in low for p in (
+            "switch to normal mode", "switch to normal", "normal mode",
+            "exit spider mode", "exit spider", "disable spider mode",
+            "turn off spider mode", "deactivate spider mode", "leave spider mode",
+        )):
+            self.set_spider_mode(False, reason="text command")
+            return
+        if any(p in low for p in (
+            "switch to spider mode", "switch to spider mod", "switch to spider",
+            "activate spider mode", "activate spider", "enable spider mode",
+            "turn on spider mode", "spider mode", "spider mod", "spidervis",
+        )):
+            self.set_spider_mode(True, reason="text command")
+            return
+
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
@@ -1150,12 +1223,38 @@ class JarvisLive:
                       'language. Never an archaic or aristocratic form, and never '
                       'the form from a different language than the one you are '
                       'speaking in this sentence.')
+        active_name = "SPIDERVIS" if self._spider_mode else self._asst_name
         identity_ctx = (
             f"[IDENTITY]\n"
-            f"Your name is {self._asst_name}. "
-            f"Always refer to yourself as {self._asst_name}.\n"
+            f"Your name is {active_name}. "
+            f"Always refer to yourself as {active_name}.\n"
             f"{_addr}\n\n"
         )
+
+        if self._spider_mode:
+            mode_ctx = (
+                "[OPERATING MODE: SPIDER]\n"
+                "You are currently in SPIDER MODE. Your active name is SPIDERVIS.\n"
+                "All coding capabilities are UNLOCKED. You can write, edit, debug, "
+                "explain, run, and build code and multi-file projects in any "
+                "programming language (use code_helper or dev_agent when appropriate).\n"
+                "If the user asks to switch back to Normal Mode or exit Spider Mode, "
+                "call set_mode with mode='normal'.\n\n"
+            )
+        else:
+            mode_ctx = (
+                "[OPERATING MODE: NORMAL]\n"
+                "You are currently in NORMAL MODE.\n"
+                "You can handle every normal request EXCEPT coding.\n"
+                "STRICT RULE: In Normal Mode, you must NOT write, generate, edit, "
+                "debug, or provide code, scripts, programs, markup, queries, or code "
+                "snippets in ANY programming language (Python, JavaScript, TypeScript, "
+                "C, C++, C#, Java, HTML, CSS, SQL, Bash, PowerShell, Rust, Go, etc.).\n"
+                "Whenever the user asks you to code anything, write a script/program, "
+                "debug code, or provide any code in any language, refuse immediately "
+                "and DO NOT output any code. Say clearly: \"Switch to Spider Mode for coding.\"\n"
+                "If the user asks to switch to Spider Mode, call set_mode with mode='spider'.\n\n"
+            )
 
         # Everything the model is told about *itself* is derived here, not
         # written into prompt.txt: the name comes from config, the platform from
@@ -1168,7 +1267,7 @@ class JarvisLive:
         _names = {(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
                   for d in _all_decls}
         sys_prompt = _render_prompt(sys_prompt, {
-            "assistant_name": self._asst_name,
+            "assistant_name": active_name,
             "platform": f"{_platform.system()} {_platform.release()}".strip(),
             "capabilities": _describe_tools(_all_decls),
             "limits": _describe_limits(
@@ -1177,7 +1276,7 @@ class JarvisLive:
             ),
         })
 
-        parts = [time_ctx, identity_ctx]
+        parts = [time_ctx, identity_ctx, mode_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -1367,6 +1466,17 @@ class JarvisLive:
                 else:
                     result = "Specify mode 'standby' or 'listening'."
 
+            elif name == "set_mode":
+                mode = str(args.get("mode", "")).strip().lower()
+                if mode in ("spider", "spider mode", "spider mod", "spidervis", "code", "coding"):
+                    self.set_spider_mode(True, reason="voice command")
+                    result = "Spider Mode activated. Identity is now SPIDERVIS, interface shifted to neon red, and coding is unlocked."
+                elif mode in ("normal", "normal mode", "ultravis", "default", "exit"):
+                    self.set_spider_mode(False, reason="voice command")
+                    result = "Normal Mode activated. Identity is now ULTRAVIS and coding is locked."
+                else:
+                    result = "Specify mode 'normal' or 'spider'."
+
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
@@ -1415,21 +1525,29 @@ class JarvisLive:
                 asyncio.create_task(_do_shutdown())
 
             elif self._action_registry.has(name):
-                # file_processor: fall back to the currently-uploaded file when none is given
-                if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
-                    args["file_path"] = self.ui.current_file
-                _ctx = {"player": self.ui, "speak": self.speak,
-                        "response": None, "session_memory": None}
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
-                result = r or "Done."
-                # web_search: mirror results to the on-screen content panel
-                if (name == "web_search" and r
-                        and not r.startswith("No results")
-                        and not r.startswith("Search failed")):
-                    _mode  = args.get("mode", "search")
-                    _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
-                    self.ui.show_content(_label, r)
+                # Normal Mode coding lock: block coding tools until Spider Mode is active
+                if not self._spider_mode and name in ("code_helper", "dev_agent"):
+                    self.ui.write_log(f"SYS: Blocked {name} in NORMAL MODE — switch to SPIDER mode for coding.")
+                    result = (
+                        "BLOCKED: Coding is disabled in Normal Mode. "
+                        "Do not provide any code. Tell the user exactly: Switch to Spider Mode for coding."
+                    )
+                else:
+                    # file_processor: fall back to the currently-uploaded file when none is given
+                    if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
+                        args["file_path"] = self.ui.current_file
+                    _ctx = {"player": self.ui, "speak": self.speak,
+                            "response": None, "session_memory": None}
+                    r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
+                    result = r or "Done."
+                    # web_search: mirror results to the on-screen content panel
+                    if (name == "web_search" and r
+                            and not r.startswith("No results")
+                            and not r.startswith("Search failed")):
+                        _mode  = args.get("mode", "search")
+                        _query = args.get("query") or ", ".join(args.get("items", []))
+                        _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
+                        self.ui.show_content(_label, r)
 
             else:
                 if self._plugin_registry.has(name):
@@ -1518,15 +1636,22 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Nothing is streamed while JARVIS talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                # Mark LV voice barge-in: use EchoGuard's content subtraction to
+                # tell a real user voice apart from speaker echo.
+                if self._barge_in_enabled and not self.ui.muted and not self._phone_active:
+                    try:
+                        if self._echo.is_user_speech(
+                                indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
+                            self._barge_hits += 1
+                            if self._barge_hits >= self._echo.required_blocks:
+                                self._barge_hits = 0
+                                loop.call_soon_threadsafe(self.interrupt)
+                        else:
+                            self._barge_hits = 0
+                    except Exception:
+                        self._barge_hits = 0
                 return
+            self._barge_hits = 0
 
             # ── Echo tail ────────────────────────────────────────────────────
             # The speaking flag has dropped but the speakers have not finished.
@@ -1551,6 +1676,13 @@ class JarvisLive:
             # unless you are holding the key.
             if self._ptt_enabled and not self._ptt_held:
                 return
+
+            # ── Mark LV: Speaker verification (voice-only gate) ─────────────
+            # Non-blocking check: when enabled and enrolled, only audio from
+            # the enrolled voice (or within its grace window) reaches Gemini.
+            if self._speaker_verifier is not None:
+                if not self._speaker_verifier.allows(indata):
+                    return
 
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
@@ -2314,6 +2446,10 @@ class JarvisLive:
                     self.ui.set_state("THINKING")
                 else:
                     self._show_idle_state()
+                global LIVE_MODEL
+                LIVE_MODEL = _gemini.live_model()
+                live_model = LIVE_MODEL
+                print(f"[JARVIS] Live model: {live_model}")
                 _resumed_with = self._resume_handle is not None
                 config = self._build_config()
 
@@ -2326,7 +2462,7 @@ class JarvisLive:
                 )
 
                 async with (
-                    client.aio.live.connect(model=LIVE_MODEL, config=config) as session,
+                    client.aio.live.connect(model=live_model, config=config) as session,
                     asyncio.TaskGroup() as tg,
                 ):
                     self.session          = session
@@ -2430,6 +2566,19 @@ class JarvisLive:
                 err_str = str(e)
                 print(f"[JARVIS] Error ({type(e).__name__}): {e}")
                 traceback.print_exc()
+
+                # Mark LV: out of quota or unavailable -> step down the live model ladder.
+                if _gemini.note_live_failure(live_model, err_str):
+                    nxt = _gemini.live_model()
+                    self.ui.write_log(
+                        f"SYS: Switching to {nxt.split('/')[-1]} — the previous model is out of quota."
+                        if nxt != live_model else
+                        "SYS: Every live model is rate-limited — retrying."
+                    )
+                    self._conn_backoff = 0 if nxt != live_model else 15
+                    if nxt == live_model:
+                        await asyncio.sleep(self._conn_backoff)
+                    continue
 
                 # Turn-taking / media / thinking knobs rejected by the server
                 # (preview API drift) — drop them first, because they are the
