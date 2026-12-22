@@ -699,6 +699,7 @@ class JarvisLive:
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
+        self._first_connect    = True           # only the FIRST connect may put us to sleep
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
@@ -1092,6 +1093,9 @@ class JarvisLive:
             self._is_speaking = value
         if value:
             self._tail_until = 0.0
+            # A long answer must not count as the user's silence: restart the
+            # wake-word auto-sleep clock when JARVIS starts talking.
+            self._last_user_speech = time.monotonic()
         else:
             # Hold the guard open across the device's own output latency plus a
             # margin for the room. The microphone is NOT muted during it — the
@@ -1103,6 +1107,10 @@ class JarvisLive:
             # still needs it to recognise our own voice. It is dropped when the
             # tail expires. What the guard learned about the room always stays.
             self._out_level = 0.0
+            # ... and restart it again when the answer ends, so the two
+            # minutes of silence are measured from the last thing that was
+            # actually said rather than from the user's last sentence.
+            self._last_user_speech = time.monotonic()
         if value and self._listening:
             self.ui.set_state("SPEAKING")
         else:
@@ -2485,17 +2493,29 @@ class JarvisLive:
                         # is the whole point, and it is invisible otherwise.
                         self.ui.write_log("SYS: Reconnected — conversation restored.")
 
-                    # Wake word: if enabled, come up ASLEEP (mic gated, silent)
-                    # until the user says "Hey Jarvis" or taps wake in the UI.
+                    # Wake word: on the FIRST connect, come up ASLEEP (mic
+                    # gated, silent) until the user says "Hey Jarvis" or taps
+                    # wake in the UI. On every later connect (network blip,
+                    # voice change, microphone change) keep the state the user
+                    # already had. Resetting it here made a one-second
+                    # reconnect drop a live conversation into sleep, which
+                    # looked exactly like "it keeps going to standby".
                     if self._wake_enabled:
                         self._ensure_wake_detector()
-                        self._awake = False
+                        if self._first_connect:
+                            self._awake = False
+                            self.ui.write_log("SYS: ULTRAVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        else:
+                            self.ui.write_log(
+                                "SYS: Reconnected — "
+                                + ("still awake." if self._awake else "still sleeping. Say 'Hey Jarvis' to wake me.")
+                            )
                         self._show_idle_state()
-                        self.ui.write_log("SYS: ULTRAVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
                     else:
                         self._awake = True
                         self._show_idle_state()
                         self.ui.write_log("SYS: ULTRAVIS online.")
+                    self._first_connect = False
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})

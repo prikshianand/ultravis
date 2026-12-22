@@ -1,7 +1,7 @@
 """
 mobile_app.py — MARK LIV Android Mobile Edition
 Powered by Kivy and Google Gemini Live API
-Engineered by Kashur Engineer
+Engineered by prikshit anand (chief gamerz)
 """
 
 import math
@@ -145,7 +145,7 @@ class MarkLIVMobileApp(App):
         # Activity Log Box
         log_scroll = ScrollView(size_hint=(0.9, 0.2), pos_hint={'center_x': 0.5, 'center_y': 0.25})
         self.log_lbl = Label(
-            text="[JARVIS] System initialized. Ready for voice commands.\nBy Kashur Engineer (@kashurengineer)",
+            text="[JARVIS] System initialized. Ready for voice commands.\nBy prikshit anand (chief gamerz)",
             color=(0.7, 0.85, 0.9, 0.9),
             font_size='12sp',
             size_hint_y=None

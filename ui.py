@@ -109,28 +109,28 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    # Deep obsidian-and-emerald tactical HUD palette (full green, no blue/cyan)
-    BG        = "#020605"
-    PANEL     = "#040d0a"
-    PANEL2    = "#061410"
-    BORDER    = "#113025"
-    BORDER_B  = "#246b53"
-    BORDER_A  = "#184435"
-    PRI       = "#10e58a"
-    PRI_DIM   = "#0e7a4d"
-    PRI_GHO   = "#072118"
-    ACC       = "#39ff88"
+    # Deep obsidian-and-electric-neon-green tactical HUD palette (Normal Mode)
+    BG        = "#020702"
+    PANEL     = "#040f04"
+    PANEL2    = "#071807"
+    BORDER    = "#143d0c"
+    BORDER_B  = "#2fb818"
+    BORDER_A  = "#1f6912"
+    PRI       = "#39ff14"
+    PRI_DIM   = "#1d9c09"
+    PRI_GHO   = "#0b2906"
+    ACC       = "#66ff33"
     ACC2      = "#f59e0b"
-    GREEN     = "#00ff66"
-    GREEN_D   = "#0a8f50"
+    GREEN     = "#2eff00"
+    GREEN_D   = "#178c05"
     RED       = "#ff2e2e"
     MUTED_C   = "#fb7185"
-    TEXT      = "#d6efe6"
-    TEXT_DIM  = "#5d937e"
-    TEXT_MED  = "#8ec4ae"
-    WHITE     = "#f4fbf8"
-    DARK      = "#030907"
-    BAR_BG    = "#091d16"
+    TEXT      = "#dcfcd6"
+    TEXT_DIM  = "#639e58"
+    TEXT_MED  = "#91de83"
+    WHITE     = "#f3fff0"
+    DARK      = "#030a03"
+    BAR_BG    = "#0c2408"
 
 
 def _display_font(size: int, bold: bool = True, spacing: float = 1.2) -> QFont:
@@ -764,6 +764,13 @@ class HudCanvas(QWidget):
         self._spider_mode = False
         self._uploaded_image: QPixmap | None = None
         self._uploaded_image_name = ""
+        # Load the persistent "Chief" bottom-right brand logo (shown in all modes & states)
+        self._chief_logo: QPixmap | None = None
+        _chief_logo_path = BASE_DIR / "core" / "chief_logo.png"
+        if _chief_logo_path.exists():
+            _pm = QPixmap(str(_chief_logo_path))
+            if not _pm.isNull():
+                self._chief_logo = _pm
 
         # The holographic head that fills the HUD. If it could not be imported
         # we fall back to the old glowing core so the panel is never empty.
@@ -1431,63 +1438,247 @@ class HudCanvas(QWidget):
         p.drawLine(QLineF(cx, cy - inner * 0.52, cx, cy - inner * 0.22))
         p.drawLine(QLineF(cx, cy + inner * 0.22, cx, cy + inner * 0.52))
 
-        # ── 8. Geometric ULTRAVIS / SPIDERVIS Identity in Core (shatters in standby) ──
-        brk = self._title_break
-        if brk < 1.0:
-            name = "SPIDERVIS" if getattr(self, "_spider_mode", False) else (self._assistant_name or "ULTRAVIS")
-            if name:
-                space = max(1.4, r * 0.022)
-                fsz = max(10, int(min(r * 0.112,
-                                     (inner * 1.68) / max(1, len(name)) * 1.55 - space)))
-                font = _display_font(fsz, bold=True, spacing=space)
-                p.setFont(font)
-                if brk <= 0.001:
-                    p.setPen(QPen(blend(qcol(C.WHITE), 0.94), 1))
-                    p.drawText(QRectF(cx - inner, cy - fsz * 1.1, inner * 2, fsz * 2.2),
-                               Qt.AlignmentFlag.AlignCenter, name)
-                else:
-                    fm = p.fontMetrics()
-                    char_ws = [fm.horizontalAdvance(ch) for ch in name]
-                    total_w = sum(char_ws)
-                    ease = 1.0 - (1.0 - brk) ** 3
-                    fade = max(0.0, 1.0 - brk ** 1.35)
-                    mid = (len(name) - 1) * 0.5
-                    cur_x = cx - total_w * 0.5
-                    for idx, (ch, cw) in enumerate(zip(name, char_ws)):
-                        ch_cx = cur_x + cw * 0.5
-                        cur_x += cw
-                        rel = idx - mid
-                        # Deterministic per-character scatter vector
-                        seed = (idx + 1) * 2.399963
-                        ang = math.atan2(math.sin(seed * 3.7), rel * 0.55 + math.cos(seed) * 0.45)
-                        spread = inner * (0.42 + 0.38 * abs(math.sin(seed * 1.9)))
-                        dx = math.cos(ang) * spread * ease + rel * r * 0.04 * ease
-                        dy = (math.sin(ang) * spread * 0.72 + r * 0.08) * ease
-                        rot = math.sin(seed * 2.3) * 48.0 * ease
-                        alpha = 0.94 * fade
+        # ── 8. Geometric ULTRAVIS / SPIDERVIS Identity in Core ─────────────
+        is_spider = getattr(self, "_spider_mode", False)
+        if is_spider:
+            # Draw the sculpted crimson Spider-Man emblem centered inside the rings
+            self._draw_spider_emblem(p, cx, cy, inner)
+            # Keep SPIDERVIS clearly visible in every state (including standby)
+            name = "SPIDERVIS"
+            space = max(1.4, r * 0.020)
+            fsz = max(10, int(min(r * 0.108,
+                                  (inner * 1.72) / max(1, len(name)) * 1.50 - space)))
+            font = _display_font(fsz, bold=True, spacing=space)
+            p.setFont(font)
+            text_rect = QRectF(cx - inner * 1.15, cy - fsz * 1.05, inner * 2.3, fsz * 2.1)
 
-                        # Glowing fractured letter
-                        p.save()
-                        p.translate(ch_cx + dx, cy + dy)
-                        p.rotate(rot)
-                        col = blend(acc if brk > 0.35 else qcol(C.WHITE), alpha)
-                        p.setPen(QPen(col, 1))
-                        box_w = max(cw * 1.8, fsz * 1.4)
-                        p.drawText(QRectF(-box_w * 0.5, -fsz * 1.1, box_w, fsz * 2.2),
-                                   Qt.AlignmentFlag.AlignCenter, ch)
-                        p.restore()
+            # Subtle dark backing band/glow so red text stays crisp over the red emblem
+            fm = p.fontMetrics()
+            tw = fm.horizontalAdvance(name) + fsz * 0.7
+            th = fsz * 1.42
+            band_rect = QRectF(cx - tw * 0.5, cy - th * 0.5, tw, th)
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(QColor(4, 0, 2, 188)))
+            p.drawRoundedRect(band_rect, 5, 5)
+            p.setPen(QPen(QColor(255, 24, 46, 95), 0.9))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(band_rect, 5, 5)
+            p.restore()
 
-                        # Tiny shard particles breaking off each letter
-                        p.setPen(Qt.PenStyle.NoPen)
-                        p.setBrush(QBrush(blend(acc, alpha * 0.85)))
-                        for s in range(3):
-                            s_ang = seed + s * 2.1 + 0.5
-                            s_dist = spread * (0.55 + 0.35 * s) * ease
-                            sx = ch_cx + dx * 0.65 + math.cos(s_ang) * s_dist * 0.55
-                            sy = cy + dy * 0.65 + math.sin(s_ang) * s_dist * 0.55
-                            sz = max(1.0, (2.8 - s * 0.6) * (1.0 - brk * 0.65))
-                            p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
-                        p.setBrush(Qt.BrushStyle.NoBrush)
+            # Soft outer red glow
+            p.setPen(QPen(QColor(220, 0, 28, 120), 1))
+            for ox, oy in ((-1.0, 0), (1.0, 0), (0, -1.0), (0, 1.0)):
+                p.drawText(text_rect.translated(ox, oy), Qt.AlignmentFlag.AlignCenter, name)
+            # Main SPIDERVIS text in the sculpted crimson-red from the reference logo
+            alpha_t = 225 if is_standby else 255
+            p.setPen(QPen(QColor(255, 30, 48, alpha_t), 1))
+            p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, name)
+        else:
+            brk = self._title_break
+            if brk < 1.0:
+                name = self._assistant_name or "ULTRAVIS"
+                if name:
+                    space = max(1.4, r * 0.022)
+                    fsz = max(10, int(min(r * 0.112,
+                                         (inner * 1.68) / max(1, len(name)) * 1.55 - space)))
+                    font = _display_font(fsz, bold=True, spacing=space)
+                    p.setFont(font)
+                    if brk <= 0.001:
+                        p.setPen(QPen(blend(qcol(C.WHITE), 0.94), 1))
+                        p.drawText(QRectF(cx - inner, cy - fsz * 1.1, inner * 2, fsz * 2.2),
+                                   Qt.AlignmentFlag.AlignCenter, name)
+                    else:
+                        fm = p.fontMetrics()
+                        char_ws = [fm.horizontalAdvance(ch) for ch in name]
+                        total_w = sum(char_ws)
+                        ease = 1.0 - (1.0 - brk) ** 3
+                        fade = max(0.0, 1.0 - brk ** 1.35)
+                        mid = (len(name) - 1) * 0.5
+                        cur_x = cx - total_w * 0.5
+                        for idx, (ch, cw) in enumerate(zip(name, char_ws)):
+                            ch_cx = cur_x + cw * 0.5
+                            cur_x += cw
+                            rel = idx - mid
+                            # Deterministic per-character scatter vector
+                            seed = (idx + 1) * 2.399963
+                            ang = math.atan2(math.sin(seed * 3.7), rel * 0.55 + math.cos(seed) * 0.45)
+                            spread = inner * (0.42 + 0.38 * abs(math.sin(seed * 1.9)))
+                            dx = math.cos(ang) * spread * ease + rel * r * 0.04 * ease
+                            dy = (math.sin(ang) * spread * 0.72 + r * 0.08) * ease
+                            rot = math.sin(seed * 2.3) * 48.0 * ease
+                            alpha = 0.94 * fade
+
+                            # Glowing fractured letter
+                            p.save()
+                            p.translate(ch_cx + dx, cy + dy)
+                            p.rotate(rot)
+                            col = blend(acc if brk > 0.35 else qcol(C.WHITE), alpha)
+                            p.setPen(QPen(col, 1))
+                            box_w = max(cw * 1.8, fsz * 1.4)
+                            p.drawText(QRectF(-box_w * 0.5, -fsz * 1.1, box_w, fsz * 2.2),
+                                       Qt.AlignmentFlag.AlignCenter, ch)
+                            p.restore()
+
+                            # Tiny shard particles breaking off each letter
+                            p.setPen(Qt.PenStyle.NoPen)
+                            p.setBrush(QBrush(blend(acc, alpha * 0.85)))
+                            for s in range(3):
+                                s_ang = seed + s * 2.1 + 0.5
+                                s_dist = spread * (0.55 + 0.35 * s) * ease
+                                sx = ch_cx + dx * 0.65 + math.cos(s_ang) * s_dist * 0.55
+                                sy = cy + dy * 0.65 + math.sin(s_ang) * s_dist * 0.55
+                                sz = max(1.0, (2.8 - s * 0.6) * (1.0 - brk * 0.65))
+                                p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                            p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def _draw_spider_emblem(self, p: QPainter, cx: float, cy: float, inner: float):
+        """Draw the sharp, sculpted crimson Spider-Man emblem centered at (cx, cy)."""
+        s = inner * 0.98
+        path = QPainterPath()
+
+        # Helper to add a closed polygon mirrored on both left and right sides
+        def add_sym_poly(pts_right):
+            if not pts_right:
+                return
+            for side in (1.0, -1.0):
+                p0 = pts_right[0]
+                path.moveTo(cx + side * p0[0] * s, cy + p0[1] * s)
+                for x, y in pts_right[1:]:
+                    path.lineTo(cx + side * x * s, cy + y * s)
+                path.closeSubpath()
+
+        # Central body: sharp head/cephalothorax + pinched waist + pointed abdomen
+        body_right = [
+            (0.00, -0.34),
+            (0.08, -0.25),
+            (0.11, -0.14),
+            (0.05, -0.05),
+            (0.16,  0.08),
+            (0.18,  0.26),
+            (0.11,  0.48),
+            (0.00,  0.68),
+            (0.00, -0.34),
+        ]
+        path.moveTo(cx + body_right[0][0] * s, cy + body_right[0][1] * s)
+        for x, y in body_right[1:]:
+            path.lineTo(cx + x * s, cy + y * s)
+        for x, y in reversed(body_right[:-1]):
+            path.lineTo(cx - x * s, cy + y * s)
+        path.closeSubpath()
+
+        # Twin sharp fangs / pincers at top of head
+        add_sym_poly([
+            (0.04, -0.29), (0.09, -0.43), (0.05, -0.49), (0.015, -0.34),
+        ])
+
+        # Leg 1 — inner upper sweeping legs curving sharply inward above head
+        add_sym_poly([
+            (0.08, -0.20), (0.24, -0.36), (0.27, -0.62), (0.13, -0.84),
+            (0.20, -0.61), (0.16, -0.40), (0.05, -0.26),
+        ])
+
+        # Leg 2 — outer upper sweeping legs arching wide and high
+        add_sym_poly([
+            (0.11, -0.14), (0.37, -0.34), (0.48, -0.64), (0.39, -0.92),
+            (0.56, -0.62), (0.44, -0.27), (0.14, -0.09),
+        ])
+
+        # Leg 3 — outer lower legs extending wide and plunging sharply downward
+        add_sym_poly([
+            (0.13, -0.05), (0.47,  0.03), (0.64,  0.34), (0.45,  0.76),
+            (0.55,  0.34), (0.40,  0.10), (0.12,  0.02),
+        ])
+
+        # Leg 4 — inner lower legs hugging alongside the abdomen past its tip
+        add_sym_poly([
+            (0.14,  0.04), (0.34,  0.22), (0.39,  0.54), (0.20,  0.90),
+            (0.31,  0.52), (0.25,  0.27), (0.11,  0.12),
+        ])
+
+        # 1. Soft dark drop-shadow for sculpted 3D depth
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.translate(2.5, 3.0)
+        p.setBrush(QBrush(QColor(8, 0, 2, 185)))
+        p.drawPath(path)
+        p.restore()
+
+        # 2. Rich sculpted crimson-red gradient matching the PS5 Spider-Man reference
+        grad = QLinearGradient(cx - s * 0.4, cy - s * 0.9, cx + s * 0.4, cy + s * 0.9)
+        grad.setColorAt(0.00, QColor("#ff1f33"))
+        grad.setColorAt(0.45, QColor("#cc0018"))
+        grad.setColorAt(1.00, QColor("#6e000e"))
+
+        p.save()
+        p.setBrush(QBrush(grad))
+        p.setPen(QPen(QColor(255, 72, 88, 175), 1.15, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.MiterJoin))
+        p.drawPath(path)
+
+        # 3. Subtle dark central spine facet on the abdomen for crisp 3D relief
+        spine = QPainterPath()
+        spine.moveTo(cx, cy + 0.02 * s)
+        spine.lineTo(cx + 0.08 * s, cy + 0.24 * s)
+        spine.lineTo(cx, cy + 0.56 * s)
+        spine.lineTo(cx - 0.08 * s, cy + 0.24 * s)
+        spine.closeSubpath()
+        p.setBrush(QBrush(QColor(80, 0, 12, 95)))
+        p.setPen(QPen(QColor(255, 50, 68, 95), 0.7))
+        p.drawPath(spine)
+        p.restore()
+
+    def _draw_corner_webs(self, p: QPainter, W: float, H: float):
+        """Draw crisp white spider webs in the top-left and bottom-right corners."""
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        def _draw_web(ox: float, oy: float, start_deg: float, end_deg: float,
+                      max_r: float, spokes: int, rings: int):
+            angles = [
+                math.radians(start_deg + (end_deg - start_deg) * (i / (spokes - 1)))
+                for i in range(spokes)
+            ]
+            # Radial anchor spokes
+            p.setPen(QPen(QColor(255, 255, 255, 118), 1.05))
+            for a in angles:
+                p.drawLine(QLineF(ox, oy, ox + math.cos(a) * max_r, oy + math.sin(a) * max_r))
+
+            # Concentric scalloped silk arcs sagging gently toward the corner
+            for r_idx in range(1, rings + 1):
+                rad = max_r * (r_idx / rings) ** 1.08
+                alpha = int(125 - (r_idx / rings) * 42)
+                p.setPen(QPen(QColor(255, 255, 255, max(52, alpha)), 0.9))
+                arc_path = QPainterPath()
+                for i in range(len(angles) - 1):
+                    a1, a2 = angles[i], angles[i + 1]
+                    x1, y1 = ox + math.cos(a1) * rad, oy + math.sin(a1) * rad
+                    x2, y2 = ox + math.cos(a2) * rad, oy + math.sin(a2) * rad
+                    amid = (a1 + a2) * 0.5
+                    sag = rad * 0.86
+                    cx_q, cy_q = ox + math.cos(amid) * sag, oy + math.sin(amid) * sag
+                    if i == 0:
+                        arc_path.moveTo(x1, y1)
+                    arc_path.quadTo(cx_q, cy_q, x2, y2)
+                p.drawPath(arc_path)
+
+            # Fine delicate outer silk threads beyond the main web
+            p.setPen(QPen(QColor(255, 255, 255, 62), 0.75))
+            for idx in (1, spokes - 2):
+                a = angles[idx]
+                p.drawLine(QLineF(
+                    ox + math.cos(a) * max_r * 0.92,
+                    oy + math.sin(a) * max_r * 0.92,
+                    ox + math.cos(a) * max_r * 1.18,
+                    oy + math.sin(a) * max_r * 1.18,
+                ))
+
+        web_r = max(120.0, min(W, H) * 0.34)
+        # Top-left corner (0°, 90°)
+        _draw_web(0.0, 0.0, 0.0, 90.0, web_r, spokes=7, rings=5)
+        # Bottom-right corner (180°, 270°)
+        _draw_web(float(W), float(H), 180.0, 270.0, web_r, spokes=7, rings=5)
+        p.restore()
 
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
@@ -1532,6 +1723,10 @@ class HudCanvas(QWidget):
             self._grid_cache = self._make_grid(W, H)
             self._grid_key   = _gkey
         p.drawPixmap(0, 0, self._grid_cache)
+
+        # Crisp white spider webs in top-left & bottom-right corners (Spider Mode)
+        if getattr(self, "_spider_mode", False):
+            self._draw_corner_webs(p, W, H)
 
         # ── holographic head ────────────────────────────────────────────────
         # Sized to the band between the top of the canvas and the status line,
@@ -1595,6 +1790,23 @@ class HudCanvas(QWidget):
             _band_h = max(80.0, _sy_status - 18.0 - _band_t)
             _r = min(W * 0.34, _band_h * 0.42) * self.gesture_scale
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
+
+        # ── Persistent "Chief" Logo (bottom-right, visible in ALL modes & standby) ──
+        if getattr(self, "_chief_logo", None) is not None and not self._chief_logo.isNull():
+            _lsz = max(68.0, min(116.0, fw * 0.19))
+            _scaled_logo = self._chief_logo.scaled(
+                int(_lsz),
+                int(_lsz),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            _lx = W - _scaled_logo.width() - 18.0
+            _ly = H - _scaled_logo.height() - 14.0
+            p.save()
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.setOpacity(0.95)
+            p.drawPixmap(int(_lx), int(_ly), _scaled_logo)
+            p.restore()
 
         # ── Holographic Hand Gesture Banner ──
         if self.gesture_banner_alpha > 0.02 and self.gesture_banner_text:
@@ -3243,6 +3455,35 @@ class _MediaSyncService(QObject):
                     if vk is not None:
                         self._send_vk(vk)
 
+            last_thumb_key = None
+            last_thumb_bytes = b""
+
+            async def _read_thumbnail_bytes(props) -> bytes:
+                try:
+                    thumb_ref = getattr(props, "thumbnail", None)
+                    if thumb_ref is None:
+                        return b""
+                    from winrt.windows.storage.streams import DataReader as _DataReader
+                    stream = await thumb_ref.open_read_async()
+                    if stream is None:
+                        return b""
+                    size = int(getattr(stream, "size", 0) or 0)
+                    if size <= 0 or size > 4 * 1024 * 1024:
+                        return b""
+                    reader = _DataReader(stream)
+                    loaded = int(await reader.load_async(size))
+                    if loaded <= 0:
+                        return b""
+                    data = bytearray(loaded)
+                    reader.read_bytes(data)
+                    try:
+                        reader.detach_stream()
+                    except Exception:
+                        pass
+                    return bytes(data)
+                except Exception:
+                    return b""
+
             while not self._stop_evt.is_set():
                 # Drain any queued media transport commands first
                 did_cmd = False
@@ -3266,6 +3507,7 @@ class _MediaSyncService(QObject):
                     "source": "SYSTEM",
                     "position": 0.0,
                     "duration": 0.0,
+                    "thumbnail": b"",
                 }
                 if mgr is None and _SMTCManager is not None:
                     try:
@@ -3298,6 +3540,15 @@ class _MediaSyncService(QObject):
                             snap["title"] = (props.title or "").strip()
                             snap["artist"] = (props.artist or props.album_artist or "").strip()
                             snap["album"] = (props.album_title or "").strip()
+                            tkey = (snap["source"], snap["title"], snap["artist"])
+                            if snap["title"]:
+                                if tkey != last_thumb_key:
+                                    last_thumb_key = tkey
+                                    last_thumb_bytes = await _read_thumbnail_bytes(props)
+                                snap["thumbnail"] = last_thumb_bytes
+                            else:
+                                last_thumb_key = None
+                                last_thumb_bytes = b""
                     except Exception:
                         pass
                     try:
@@ -3340,7 +3591,7 @@ class AudioMediaMatrixWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(166)
+        self.setFixedHeight(182)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._status = "STANDBY"
@@ -3351,6 +3602,8 @@ class AudioMediaMatrixWidget(QWidget):
         self._position = 0.0
         self._duration = 0.0
         self._last_sync_ts = time.monotonic()
+        self._thumb_bytes: bytes = b""
+        self._thumb_pixmap: QPixmap | None = None
 
         self._phase = 0.0
         self._scroll_px = 0.0
@@ -3441,6 +3694,17 @@ class AudioMediaMatrixWidget(QWidget):
         self._source = str(state.get("source", "SYSTEM") or "SYSTEM")
         self._position = float(state.get("position", 0.0) or 0.0)
         self._duration = float(state.get("duration", 0.0) or 0.0)
+        thumb = state.get("thumbnail", b"") or b""
+        if thumb != self._thumb_bytes:
+            self._thumb_bytes = thumb
+            if thumb:
+                pm = QPixmap()
+                if pm.loadFromData(thumb) and not pm.isNull():
+                    self._thumb_pixmap = pm
+                else:
+                    self._thumb_pixmap = None
+            else:
+                self._thumb_pixmap = None
         self._last_sync_ts = time.monotonic()
         self._update_play_button()
         self.update()
@@ -3549,20 +3813,58 @@ class AudioMediaMatrixWidget(QWidget):
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
         p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
-        # Track title line (scrolling marquee if longer than card width)
+        # Album-art / banner thumbnail box on the left (matches sample layout)
         inner_x = 9.0
         inner_w = self.width() - 18.0
+        art_sz = 54.0
+        art_rect = QRectF(inner_x, 26.0, art_sz, art_sz)
+        art_border_col = C.PRI if self._status == "PLAYING" else C.BORDER_A
+
+        p.save()
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(art_rect, 6.0, 6.0)
+        p.setClipPath(clip_path)
+        if self._thumb_pixmap is not None and not self._thumb_pixmap.isNull():
+            scaled = self._thumb_pixmap.scaled(
+                int(art_sz),
+                int(art_sz),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = max(0, (scaled.width() - int(art_sz)) // 2)
+            sy = max(0, (scaled.height() - int(art_sz)) // 2)
+            p.drawPixmap(art_rect, scaled, QRectF(sx, sy, art_sz, art_sz))
+        else:
+            p.fillRect(art_rect, qcol(C.PANEL))
+            acx, acy = art_rect.center().x(), art_rect.center().y()
+            p.setPen(QPen(qcol(C.PRI_DIM, 175), 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(acx, acy), 14.0, 14.0)
+            p.drawEllipse(QPointF(acx, acy), 4.5, 4.5)
+            p.setPen(QPen(qcol(C.TEXT_DIM, 200), 1.0))
+            p.setFont(_mono_font(9, bold=True))
+            p.drawText(art_rect, Qt.AlignmentFlag.AlignCenter, "♪")
+        p.restore()
+
+        p.setPen(QPen(qcol(art_border_col, 220), 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(art_rect, 6.0, 6.0)
+
+        # Metadata area to the right of the banner thumbnail
+        meta_x = inner_x + art_sz + 9.0
+        meta_w = max(60.0, self.width() - 9.0 - meta_x)
+
         if self._title:
-            title_line = f"{self._title.upper()}  //  {self._source}"
+            title_line = self._title.upper()
             title_col = C.PRI if self._status == "PLAYING" else C.TEXT
         elif self._status == "PLAYING":
-            title_line = f"ACTIVE AUDIO  //  {self._source}"
+            title_line = "ACTIVE AUDIO"
             title_col = C.PRI
         else:
-            title_line = "NO MEDIA  //  STANDBY"
+            title_line = "NO MEDIA"
             title_col = C.TEXT_DIM
 
-        title_rect = QRectF(inner_x, 25, inner_w, 16)
+        title_rect = QRectF(meta_x, 26, meta_w, 16)
         title_font = _display_font(8, bold=True, spacing=0.6)
         p.setFont(title_font)
         p.setPen(QPen(qcol(title_col), 1))
@@ -3570,17 +3872,28 @@ class AudioMediaMatrixWidget(QWidget):
         tw = fm.horizontalAdvance(title_line)
         p.save()
         p.setClipRect(title_rect)
-        if tw <= inner_w:
+        if tw <= meta_w:
             p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
         else:
             gap = 42.0
             span = tw + gap
             off = self._scroll_px % span
-            p.drawText(QRectF(inner_x - off, 25, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
-            p.drawText(QRectF(inner_x - off + span, 25, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
+            p.drawText(QRectF(meta_x - off, 26, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
+            p.drawText(QRectF(meta_x - off + span, 26, tw + 4, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_line)
         p.restore()
 
-        # Artist + elapsed/duration metadata line
+        # Artist line
+        artist_txt = (self._artist or (self._album if self._title else "SPOTIFY / SYSTEM SYNC")).upper()
+        p.setFont(_mono_font(7, bold=False))
+        p.setPen(QPen(qcol(C.TEXT_MED if self._title else C.TEXT_DIM), 1))
+        elided_artist = p.fontMetrics().elidedText(artist_txt, Qt.TextElideMode.ElideRight, int(meta_w))
+        p.drawText(
+            QRectF(meta_x, 42, meta_w, 13),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            elided_artist,
+        )
+
+        # Source pill badge + elapsed/duration time
         cur_pos = self._current_pos()
         if self._duration > 0:
             time_txt = f"{self._fmt_time(cur_pos)} / {self._fmt_time(self._duration)}"
@@ -3589,37 +3902,39 @@ class AudioMediaMatrixWidget(QWidget):
         else:
             time_txt = "--:--"
 
-        artist_txt = (self._artist or (self._album if self._title else "SPOTIFY / SYSTEM SYNC")).upper()
+        src_txt = (self._source or "SYSTEM")[:12]
+        p.setFont(_mono_font(6, bold=True))
+        src_w = p.fontMetrics().horizontalAdvance(src_txt) + 12.0
+        pill_rect = QRectF(meta_x, 57.5, src_w, 14.0)
+        p.setPen(QPen(qcol(C.PRI_DIM if self._title else C.BORDER_A), 0.9))
+        p.setBrush(qcol(C.PRI_GHO))
+        p.drawRoundedRect(pill_rect, 4.0, 4.0)
+        p.setPen(QPen(qcol(C.PRI if self._status == "PLAYING" else C.TEXT_MED), 1))
+        p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, src_txt)
+
         p.setFont(_mono_font(6, bold=False))
-        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        time_w = p.fontMetrics().horizontalAdvance(time_txt) + 6
-        elided_artist = p.fontMetrics().elidedText(artist_txt, Qt.TextElideMode.ElideRight, int(max(40, inner_w - time_w)))
-        p.drawText(
-            QRectF(inner_x, 42, inner_w - time_w, 13),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            elided_artist,
-        )
         p.setPen(QPen(qcol(C.TEXT_MED if self._duration > 0 else C.TEXT_DIM), 1))
+        time_w = max(40.0, meta_w - src_w - 6.0)
         p.drawText(
-            QRectF(inner_x + inner_w - time_w, 42, time_w, 13),
+            QRectF(meta_x + src_w + 6.0, 57.5, time_w, 14.0),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             time_txt,
         )
 
-        # Thin progress bar
-        prog_y = 58.0
+        # Thin progress bar under the banner metadata
+        prog_y = 76.0
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(qcol(C.BAR_BG))
-        p.drawRoundedRect(QRectF(inner_x, prog_y, inner_w, 3.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(meta_x, prog_y, meta_w, 3.5), 1.75, 1.75)
         if self._duration > 0:
             frac = max(0.0, min(1.0, cur_pos / self._duration))
-            fill_w = max(2.0, inner_w * frac)
+            fill_w = max(2.0, meta_w * frac)
             p.setBrush(qcol(C.PRI if self._status == "PLAYING" else C.PRI_DIM))
-            p.drawRoundedRect(QRectF(inner_x, prog_y, fill_w, 3.0), 1.5, 1.5)
+            p.drawRoundedRect(QRectF(meta_x, prog_y, fill_w, 3.5), 1.75, 1.75)
 
         # Centered vertical waveform visualizer bars (matches screenshot style)
-        viz_top = 67.0
-        viz_h = 56.0
+        viz_top = 87.0
+        viz_h = 52.0
         viz_mid = viz_top + viz_h / 2.0
         gap = 3.0
         bar_w = max(2.0, (inner_w - (self._bar_count - 1) * gap) / self._bar_count)
@@ -6799,7 +7114,7 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QWidget:
         w = QWidget()
-        w.setFixedHeight(48)
+        w.setFixedHeight(58)
         w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER_A};")
         lay = QHBoxLayout(w)
         lay.setContentsMargins(14, 0, 14, 0)
@@ -6858,12 +7173,12 @@ class MainWindow(QMainWindow):
 
         right_col = QVBoxLayout(); right_col.setSpacing(1)
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(_mono_font(13, bold=True))
+        self._clock_lbl.setFont(_mono_font(19, bold=True))
         self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(_mono_font(7))
+        self._date_lbl.setFont(_mono_font(10, bold=True))
         self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
@@ -8902,13 +9217,22 @@ class MainWindow(QMainWindow):
             if cur == "MUTED":
                 mode_txt = "MUTED"
                 col = C.MUTED_C
-            elif cur in ("STANDBY", "SLEEPING"):
+            elif cur == "SLEEPING":
+                mode_txt = "SPIDER SLEEP"
+                col = C.TEXT_MED
+            elif cur == "STANDBY":
                 mode_txt = "SPIDER STB"
                 col = C.TEXT_MED
             else:
                 mode_txt = "SPIDER"
                 col = "#ff073a"
-        elif cur in ("STANDBY", "SLEEPING"):
+        elif cur == "SLEEPING":
+            # Wake-word sleep is not standby: saying "Hey Jarvis" brings it
+            # back. Showing "STANDBY" for both made a sleeping assistant look
+            # like one that had switched its microphone off by itself.
+            mode_txt = "SLEEPING"
+            col = C.TEXT_MED
+        elif cur == "STANDBY":
             mode_txt = "STANDBY"
             col = C.PRI
         elif cur == "MUTED":

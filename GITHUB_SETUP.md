@@ -1,6 +1,8 @@
 # ULTRAVIS — GitHub Upload, Portable Build & Multi-PC Setup Guide
 
-This repository is pre-configured to run portably on **any Windows PC** and to build downloadable **Installer (`.exe`)** and **Portable (`.zip`)** releases automatically via GitHub Actions.
+This repository is pre-configured to run portably on **any 64-bit Windows 10 or Windows 11 PC** and to build downloadable **Installer (`.exe`)** and **Portable (`.zip`)** releases automatically via GitHub Actions.
+
+> **Compatibility:** the built app needs no Python install and no Visual C++ Redistributable. The Python runtime, the Microsoft C runtime DLLs (`vcruntime140.dll`, `msvcp140.dll`), the Universal CRT and the PortAudio DLL are all inside the download. **Windows 7 and 8 are not supported** — the Python runtime this build uses cannot start on them, so the installer stops with a clear message instead of a DLL error.
 
 > **Security check:** Personal keys and memory files (`config/api_keys.json`, `memory/long_term.json`, `config/certs/`) are excluded in `.gitignore` so your API keys and private data are never uploaded to GitHub.
 
@@ -10,7 +12,7 @@ This repository is pre-configured to run portably on **any Windows PC** and to b
 
 If `git` is not installed on this PC yet, install **Git for Windows** (`winget install --id Git.Git -e`) or use **GitHub Desktop**.
 
-From PowerShell inside `updated-Jarvis-by-Kashur-Engineer--main`:
+From PowerShell inside your project folder:
 
 ```powershell
 # 1. Create an empty repository on GitHub (e.g. https://github.com/<your-user>/ULTRAVIS.git)

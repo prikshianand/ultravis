@@ -85,7 +85,29 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           pyinstaller --noconfirm --clean packaging/ultravis.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/stage_dist.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify bundled Microsoft runtime DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # A PC without the Visual C++ redistributable needs these next to the exe.
+          $required = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+          foreach ($dll in $required) {
+            $path = "dist/ULTRAVIS/$dll"
+            if (-not (Test-Path $path)) {
+              Write-Error "Missing runtime DLL in bundle: $dll"
+              exit 1
+            }
+          }
+          $portaudio = Get-ChildItem -Path "dist/ULTRAVIS" -Recurse -Filter "*portaudio*" -ErrorAction SilentlyContinue
+          if (-not $portaudio) {
+            Write-Error "PortAudio DLL is missing from the bundle (sounddevice would fail)."
+            exit 1
+          }
+          Write-Host "Runtime DLLs present: $($required -join ', '); portaudio: $($portaudio[0].Name)"
 
       - name: Smoke-test standalone executable launch
         shell: pwsh

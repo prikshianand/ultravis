@@ -42,6 +42,9 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; Windows 10 is the oldest Windows the bundled Python runtime can start on.
+; Older systems get the message in [Code] below, not a DLL error at launch.
+MinVersion=10.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -65,3 +68,20 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  Version: TWindowsVersion;
+begin
+  Result := True;
+  GetWindowsVersionEx(Version);
+  if Version.Major < 10 then
+  begin
+    MsgBox('ULTRAVIS needs a 64-bit Windows 10 or Windows 11 PC.' + #13#10 + #13#10 +
+           'This PC runs an older Windows version, which the bundled Python' + #13#10 +
+           'runtime cannot start on. Windows 7 and 8 are not supported.',
+           mbError, MB_OK);
+    Result := False;
+  end;
+end;

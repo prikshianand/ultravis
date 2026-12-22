@@ -8,16 +8,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist" / "ULTRAVIS"
 
-PORTABLE_README = """ULTRAVIS Portable Edition (Windows x64)
-========================================
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtime_dlls  # noqa: E402
+
+PORTABLE_README = """ULTRAVIS Portable Edition (Windows 10 / 11, 64-bit)
+=====================================================
 
 1. Extract this entire folder anywhere (Desktop, D:\\ULTRAVIS, or a USB drive).
+   Keep every file in it together: ULTRAVIS.exe needs its _internal folder.
 2. Double-click ULTRAVIS.exe to launch directly into the live tactical HUD.
+   You do not need to install Python, PyQt or the Visual C++ runtime. The
+   Python runtime and the Microsoft C runtime DLLs are inside this folder.
 3. All configuration and memory remain self-contained inside this folder:
    - config\\api_keys.json   (optional: set gemini_api_key for live Gemini voice uplink)
    - memory\\long_term.json (created automatically when memory entries are saved)
    - build-meta.json        (build provenance: commit SHA, run ID, timestamp)
 4. You may also supply the key via the GEMINI_API_KEY environment variable.
+5. Needs a 64-bit Windows 10 or Windows 11 PC. Windows 7 is not supported by
+   the Python runtime this build uses.
 """
 
 
@@ -66,6 +74,25 @@ def main() -> int:
         return 1
     shutil.copy2(meta_src, DIST_DIR / "build-meta.json")
     (DIST_DIR / "PORTABLE_README.txt").write_text(PORTABLE_README, encoding="utf-8")
+
+    # Copy the Microsoft C runtime next to the exe. A PC without the Visual C++
+    # redistributable otherwise stops at start with "VCRUNTIME140.dll not found".
+    copied, missing = runtime_dlls.copy_into(DIST_DIR)
+    print(f"[stage_dist] Bundled {len(copied)} Microsoft runtime DLLs next to ULTRAVIS.exe")
+    if missing:
+        print(
+            "[stage_dist] ERROR: Required runtime DLL(s) not found on the build "
+            f"machine: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 1
+    absent = runtime_dlls.verify(DIST_DIR)
+    if absent:
+        print(
+            f"[stage_dist] ERROR: Runtime DLL(s) missing from dist: {', '.join(absent)}",
+            file=sys.stderr,
+        )
+        return 1
 
     # Verify core bundled assets exist either next to exe or in _internal
     internal = DIST_DIR / "_internal"

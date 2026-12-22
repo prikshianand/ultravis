@@ -32,6 +32,9 @@ mss>=9,<11
 
 # ── System, files & documents ─────────────────────────────────────────────────
 psutil>=5.9,<8
+# Windows has no system timezone database; zoneinfo needs this package or
+# time-based features (briefing, reminders, proactive checks) fail on a frozen build.
+tzdata>=2024.1
 send2trash
 youtube-transcript-api
 python-pptx

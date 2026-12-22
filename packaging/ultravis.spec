@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
@@ -18,6 +18,16 @@ meta_file = ROOT / "build-meta.json"
 if meta_file.is_file():
     datas.append((str(meta_file), "."))
 
+# Data that lives in package folders rather than in Python modules. Without
+# these the frozen app fails at import time or at the first network call:
+#   _sounddevice_data  — the PortAudio DLL ("Error loading PortAudio")
+#   certifi            — the CA bundle for every HTTPS request (TLS errors)
+for pkg in ("_sounddevice_data", "certifi"):
+    try:
+        datas += collect_data_files(pkg)
+    except Exception as exc:      # optional in a bare build environment
+        print(f"[spec] WARNING: collect_data_files({pkg}) failed: {exc}")
+
 hiddenimports = (
     collect_submodules("core")
     + collect_submodules("memory")
@@ -27,6 +37,9 @@ hiddenimports = (
         "PyQt6.QtGui",
         "PyQt6.QtWidgets",
         "sounddevice",
+        "_sounddevice_data",
+        "certifi",
+        "tzdata",
         "numpy",
         "google.genai",
         "requests",
