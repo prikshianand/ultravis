@@ -7687,7 +7687,6 @@ class MainWindow(QMainWindow):
                             f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 2px;")
             return l
 
-        inner_lay.addWidget(_sec("NETWORK & TELEMETRY"))
         self._secure_link = SecureLinkStatus()
         inner_lay.addWidget(self._secure_link)
         self._throughput = NetworkThroughputChart()
