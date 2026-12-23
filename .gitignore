@@ -17,6 +17,8 @@ config/whatsapp_web/
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
 memory/*.db
+config/voiceprint.npy
+config/voice_profile.json
 
 # ── Python build noise ────────────────────────────────────────────────────────
 __pycache__/

@@ -125,7 +125,15 @@ def _probe_camera(index: int, backend: int, warmup: int = 5) -> bool:
     cap.release()
     if not ret or frame is None:
         return False
-    return bool(np.mean(frame) > 8)
+    gray = frame if frame.ndim == 2 else frame.mean(axis=2).astype(np.uint8)
+    std = float(gray.std())
+    # Reject pure random noise (a virtual camera with no real source).
+    if std >= 20.0:
+        g = gray.astype(np.float32)
+        neighbor_diff = 0.5 * (float(np.abs(np.diff(g, axis=1)).mean()) + float(np.abs(np.diff(g, axis=0)).mean()))
+        if neighbor_diff > 0.75 * std:
+            return False
+    return True
 
 
 def _detect_camera_index() -> int:

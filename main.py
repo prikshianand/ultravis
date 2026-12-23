@@ -86,7 +86,7 @@ from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
 )
-from core.speaker_verify       import SpeakerVerifier
+from core.speaker_verify       import SpeakerVerifier, is_enrolled_for_this_pc
 from core.hotkey               import ToggleHotkey
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
@@ -646,11 +646,12 @@ class JarvisLive:
         # Mark LV: voice barge-in (interrupt by speaking over the assistant)
         self._barge_in_enabled     = get_voice_barge_in_enabled()
         self._barge_hits           = 0
-        # Mark LV: optional local speaker verification (voice-only recognition)
+        # Mark LV: PC-bound local speaker verification (voice-only recognition).
+        # Automatically activates whenever a voiceprint bound to THIS PC exists,
+        # so on another PC the old owner's voiceprint is never used.
         self._speaker_verifier: SpeakerVerifier | None = None
-        if get_voice_verify_enabled():
+        if get_voice_verify_enabled() or is_enrolled_for_this_pc():
             sv = SpeakerVerifier(
-                threshold=get_voice_verify_threshold(),
                 sample_rate=SEND_SAMPLE_RATE,
                 logger=lambda msg: print(msg),
             )
@@ -670,6 +671,7 @@ class JarvisLive:
         self._play_cursor          = 0.0
         self.ui.on_push_to_talk   = self.set_push_to_talk
         self.ui.ptt_hold          = self._on_ptt
+        self.ui.on_voiceprint_updated = self._reload_speaker_verifier
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -1115,6 +1117,31 @@ class JarvisLive:
             self.ui.set_state("SPEAKING")
         else:
             self._show_idle_state()
+
+    def _reload_speaker_verifier(self) -> None:
+        """Hot-reload PC-bound speaker verifier right after Voice Recognition Box enrollment."""
+        try:
+            if self._speaker_verifier is not None:
+                self._speaker_verifier.stop()
+                self._speaker_verifier = None
+            if is_enrolled_for_this_pc():
+                sv = SpeakerVerifier(
+                    sample_rate=SEND_SAMPLE_RATE,
+                    logger=lambda msg: print(msg),
+                )
+                if sv.start():
+                    self._speaker_verifier = sv
+                    try:
+                        self.ui.write_log("SYS: Voice Recognition lock ACTIVE for this PC's owner.")
+                    except Exception:
+                        pass
+            else:
+                try:
+                    self.ui.write_log("SYS: Voiceprint cleared — waiting for enrollment.")
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"[VOICE-ID] Reload error: {e}")
 
     def set_push_to_talk(self, enabled: bool) -> str:
         """Turn hold-to-talk on or off. Returns the scope actually achieved."""

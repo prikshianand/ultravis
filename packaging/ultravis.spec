@@ -7,6 +7,7 @@ ROOT = Path(SPECPATH).resolve().parent
 datas = [
     (str(ROOT / "core" / "prompt.txt"), "core"),
     (str(ROOT / "core" / "face_model.obj"), "core"),
+    (str(ROOT / "core" / "models"), "core/models"),
     (str(ROOT / "dashboard" / "static"), "dashboard/static"),
     (str(ROOT / "config" / "jarvis.ico"), "config"),
     (str(ROOT / "config" / "api_keys.example.json"), "config"),
@@ -22,7 +23,7 @@ if meta_file.is_file():
 # these the frozen app fails at import time or at the first network call:
 #   _sounddevice_data  — the PortAudio DLL ("Error loading PortAudio")
 #   certifi            — the CA bundle for every HTTPS request (TLS errors)
-for pkg in ("_sounddevice_data", "certifi"):
+for pkg in ("_sounddevice_data", "certifi", "mediapipe"):
     try:
         datas += collect_data_files(pkg)
     except Exception as exc:      # optional in a bare build environment
@@ -54,6 +55,8 @@ hiddenimports = (
         "PIL.ImageDraw",
         "PIL.ImageFilter",
         "cv2",
+        "mediapipe",
+        "mediapipe.tasks.python.vision",
         "mss",
         "psutil",
         "send2trash",
@@ -101,7 +104,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy", "pytest"],
+    excludes=["tkinter", "scipy", "pytest"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

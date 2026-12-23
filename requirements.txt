@@ -29,6 +29,10 @@ pygetwindow
 pillow>=10,<13
 opencv-python>=4.8,<5
 mss>=9,<11
+# Hand tracking for the live gesture HUD. The AI hand model finds the hand even
+# when the room is dark or the wall behind it has a skin-like colour, which the
+# plain colour filter could not do. The model file ships in core/models.
+mediapipe>=0.10.30,<2
 
 # ── System, files & documents ─────────────────────────────────────────────────
 psutil>=5.9,<8
@@ -86,7 +90,7 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 #   pip install pandas       # file_processor: spreadsheet/CSV analysis
 #   pip install pydub        # file_processor: audio metadata and conversion
 #                            #   (also needs ffmpeg on PATH for most formats)
-#   pip install mediapipe    # pushup_counter: elbow-angle rep detection
+#   (mediapipe is now required for the hand gestures, see Vision & media)
 
 # ── Optional: local wake word ("Hey Jarvis") ──────────────────────────────────
 # Deliberately NOT installed by default — it's opt-in. Enable it (and download

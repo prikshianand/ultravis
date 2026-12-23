@@ -46,7 +46,7 @@ from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
 try:
@@ -58,6 +58,18 @@ try:
     from core.gesture_tracker import GestureTracker
 except Exception:
     GestureTracker = None
+
+try:
+    from core.gesture_hud import GestureHUDWindow
+except Exception:
+    GestureHUDWindow = None
+
+try:
+    from core.voice_box import VoiceRecognitionBox
+    from core.speaker_verify import is_enrolled_for_this_pc as _voice_enrolled_this_pc
+except Exception:
+    VoiceRecognitionBox = None
+    _voice_enrolled_this_pc = lambda: True
 
 
 def _base_dir() -> Path:
@@ -150,6 +162,26 @@ def _mono_font(size: int, bold: bool = False) -> QFont:
     f.setStyleHint(QFont.StyleHint.Monospace)
     f.setFixedPitch(True)
     return f
+
+
+# Rounded corners for every painted module frame (matches the soft panel look).
+PANEL_RADIUS = 8.0
+
+
+def _draw_panel_frame(p: QPainter, r: QRectF, fill: QColor | None = None,
+                      border: QColor | None = None, radius: float = PANEL_RADIUS) -> None:
+    """Fill and stroke a module frame with soft rounded corners."""
+    fill = fill if fill is not None else qcol(C.PANEL2)
+    border = border if border is not None else qcol(C.BORDER_A)
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(fill))
+    p.drawRoundedRect(r, radius, radius)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(border, 1))
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+    p.restore()
 
 
 def _draw_corner_brackets(p: QPainter, r: QRectF, color: QColor, size: float = 5.0, width: float = 1.2) -> None:
@@ -270,6 +302,25 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
                for k in old if old[k].lower() != new.get(k, old[k]).lower()}
     if not mapping:
         return
+    # Also swap hardcoded dark-green / teal hover & background hexes so no
+    # stray green button/hover tints survive in Spider Mode (and restore cleanly).
+    is_entering_red = new.get("PRI", "").lower() == _SPIDER_PALETTE["PRI"].lower()
+    extra_pairs = (
+        ("#001a08", "#1c0207"),
+        ("#001a0d", "#1c0207"),
+        ("#002010", "#29040b"),
+        ("#081d16", "#240309"),
+        ("#0a2e20", "#3d0611"),
+        ("#0c3525", "#3d0611"),
+    )
+    if is_entering_red:
+        for g_hex, r_hex in extra_pairs:
+            mapping.setdefault(g_hex, r_hex)
+    else:
+        for g_hex, r_hex in extra_pairs:
+            mapping.setdefault(r_hex, g_hex)
+    # Build case-insensitive regex for single-pass safe replacement (prevents cascading)
+    pat = re.compile("|".join(re.escape(k) for k in mapping), re.IGNORECASE)
     app = QApplication.instance()
     if app is None:
         return
@@ -277,10 +328,7 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
         try:
             ss = w.styleSheet()
             if ss:
-                s2 = ss
-                for o, n in mapping.items():
-                    if o in s2:
-                        s2 = s2.replace(o, n)
+                s2 = pat.sub(lambda m: mapping[m.group(0).lower()], ss)
                 if s2 != ss:
                     w.setStyleSheet(s2)
             w.update()
@@ -1440,40 +1488,107 @@ class HudCanvas(QWidget):
 
         # ── 8. Geometric ULTRAVIS / SPIDERVIS Identity in Core ─────────────
         is_spider = getattr(self, "_spider_mode", False)
+        brk = self._title_break
         if is_spider:
-            # Draw the sculpted crimson Spider-Man emblem centered inside the rings
-            self._draw_spider_emblem(p, cx, cy, inner)
-            # Keep SPIDERVIS clearly visible in every state (including standby)
-            name = "SPIDERVIS"
-            space = max(1.4, r * 0.020)
-            fsz = max(10, int(min(r * 0.108,
-                                  (inner * 1.72) / max(1, len(name)) * 1.50 - space)))
-            font = _display_font(fsz, bold=True, spacing=space)
-            p.setFont(font)
-            text_rect = QRectF(cx - inner * 1.15, cy - fsz * 1.05, inner * 2.3, fsz * 2.1)
+            if brk < 1.0:
+                ease = 1.0 - (1.0 - brk) ** 3
+                fade = max(0.0, 1.0 - brk ** 1.35)
 
-            # Subtle dark backing band/glow so red text stays crisp over the red emblem
-            fm = p.fontMetrics()
-            tw = fm.horizontalAdvance(name) + fsz * 0.7
-            th = fsz * 1.42
-            band_rect = QRectF(cx - tw * 0.5, cy - th * 0.5, tw, th)
-            p.save()
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(QColor(4, 0, 2, 188)))
-            p.drawRoundedRect(band_rect, 5, 5)
-            p.setPen(QPen(QColor(255, 24, 46, 95), 0.9))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(band_rect, 5, 5)
-            p.restore()
+                # Sculpted crimson Spider-Man emblem — cracks, expands & fades in standby
+                p.save()
+                if brk > 0.001:
+                    p.translate(cx, cy)
+                    sc = 1.0 + 0.16 * ease
+                    p.scale(sc, sc)
+                    p.rotate(math.sin(brk * math.pi) * 6.0)
+                    p.translate(-cx, -cy)
+                    p.setOpacity(fade)
+                self._draw_spider_emblem(p, cx, cy, inner)
+                p.restore()
 
-            # Soft outer red glow
-            p.setPen(QPen(QColor(220, 0, 28, 120), 1))
-            for ox, oy in ((-1.0, 0), (1.0, 0), (0, -1.0), (0, 1.0)):
-                p.drawText(text_rect.translated(ox, oy), Qt.AlignmentFlag.AlignCenter, name)
-            # Main SPIDERVIS text in the sculpted crimson-red from the reference logo
-            alpha_t = 225 if is_standby else 255
-            p.setPen(QPen(QColor(255, 30, 48, alpha_t), 1))
-            p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, name)
+                # Neon-red shard particles radiating from the emblem during shatter/reassemble
+                if brk > 0.001:
+                    p.save()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    shard_col = QColor(255, 7, 58, int(230 * fade))
+                    p.setBrush(QBrush(shard_col))
+                    for k in range(12):
+                        s_ang = k * (math.tau / 12.0) + 0.27
+                        s_dist = inner * (0.28 + 0.72 * ease) * (0.85 + 0.25 * math.sin(k * 2.1))
+                        sx = cx + math.cos(s_ang) * s_dist
+                        sy = cy + math.sin(s_ang) * s_dist
+                        sz = max(1.2, 3.8 * (1.0 - brk * 0.6))
+                        p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                    p.restore()
+
+                name = "SPIDERVIS"
+                space = max(1.4, r * 0.020)
+                fsz = max(10, int(min(r * 0.108,
+                                      (inner * 1.72) / max(1, len(name)) * 1.50 - space)))
+                font = _display_font(fsz, bold=True, spacing=space)
+                p.setFont(font)
+                text_rect = QRectF(cx - inner * 1.15, cy - fsz * 1.05, inner * 2.3, fsz * 2.1)
+
+                # Subtle dark backing band/glow fades smoothly as the title shatters
+                fm = p.fontMetrics()
+                tw = fm.horizontalAdvance(name) + fsz * 0.7
+                th = fsz * 1.42
+                band_rect = QRectF(cx - tw * 0.5, cy - th * 0.5, tw, th)
+                p.save()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(QColor(12, 1, 4, int(188 * fade))))
+                p.drawRoundedRect(band_rect, 5, 5)
+                p.setPen(QPen(QColor(255, 7, 58, int(115 * fade)), 0.9))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(band_rect, 5, 5)
+                p.restore()
+
+                if brk <= 0.001:
+                    # Intact neon-red SPIDERVIS text
+                    p.setPen(QPen(QColor(255, 7, 58, 135), 1))
+                    for ox, oy in ((-1.0, 0), (1.0, 0), (0, -1.0), (0, 1.0)):
+                        p.drawText(text_rect.translated(ox, oy), Qt.AlignmentFlag.AlignCenter, name)
+                    p.setPen(QPen(QColor(255, 26, 62, 255), 1))
+                    p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, name)
+                else:
+                    # Fractured per-character scatter identical to ULTRAVIS standby break
+                    char_ws = [fm.horizontalAdvance(ch) for ch in name]
+                    total_w = sum(char_ws)
+                    mid = (len(name) - 1) * 0.5
+                    cur_x = cx - total_w * 0.5
+                    for idx, (ch, cw) in enumerate(zip(name, char_ws)):
+                        ch_cx = cur_x + cw * 0.5
+                        cur_x += cw
+                        rel = idx - mid
+                        seed = (idx + 1) * 2.399963
+                        ang = math.atan2(math.sin(seed * 3.7), rel * 0.55 + math.cos(seed) * 0.45)
+                        spread = inner * (0.42 + 0.38 * abs(math.sin(seed * 1.9)))
+                        dx = math.cos(ang) * spread * ease + rel * r * 0.04 * ease
+                        dy = (math.sin(ang) * spread * 0.72 + r * 0.08) * ease
+                        rot = math.sin(seed * 2.3) * 48.0 * ease
+                        alpha = 0.96 * fade
+
+                        p.save()
+                        p.translate(ch_cx + dx, cy + dy)
+                        p.rotate(rot)
+                        col = blend(qcol("#ff073a" if brk > 0.30 else "#ff2e54"), alpha)
+                        p.setPen(QPen(col, 1))
+                        box_w = max(cw * 1.8, fsz * 1.4)
+                        p.drawText(QRectF(-box_w * 0.5, -fsz * 1.1, box_w, fsz * 2.2),
+                                   Qt.AlignmentFlag.AlignCenter, ch)
+                        p.restore()
+
+                        # Neon-red shard particles breaking off each letter
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(QBrush(blend(qcol("#ff073a"), alpha * 0.90)))
+                        for s in range(3):
+                            s_ang = seed + s * 2.1 + 0.5
+                            s_dist = spread * (0.55 + 0.35 * s) * ease
+                            sx = ch_cx + dx * 0.65 + math.cos(s_ang) * s_dist * 0.55
+                            sy = cy + dy * 0.65 + math.sin(s_ang) * s_dist * 0.55
+                            sz = max(1.0, (2.8 - s * 0.6) * (1.0 - brk * 0.65))
+                            p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
         else:
             brk = self._title_break
             if brk < 1.0:
@@ -2035,10 +2150,7 @@ class NetworkPacketFlowMonitor(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         # Header
         p.setFont(_display_font(8, bold=True, spacing=0.8))
@@ -2161,10 +2273,7 @@ class NetworkThroughputChart(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -2298,10 +2407,7 @@ class SecureLinkStatus(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(7, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -2407,10 +2513,7 @@ class RadialGauge(QWidget):
         W, H = self.width(), self.height()
         r = QRectF(1.0, 1.0, W - 2, H - 2)
 
-        p.setBrush(QBrush(qcol(C.PANEL2)))
-        p.setPen(QPen(qcol(C.BORDER_A), 1.0))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(self._color, 185), size=4.0, width=1.1)
+        _draw_panel_frame(p, r, border=qcol(self._color, 185))
 
         # Header Label
         p.setFont(_display_font(8, bold=True, spacing=0.8))
@@ -2586,10 +2689,7 @@ class SystemHealthLogWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -2621,12 +2721,121 @@ class SystemHealthLogWidget(QWidget):
         p.end()
 
 
+class LiveHudDock(QWidget):
+    """LIVE HUD switch: one button and a slide switch for the gesture HUD."""
+
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(88)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._on = None
+        self._guard = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(9, 24, 9, 7)
+        lay.setSpacing(6)
+
+        row = QHBoxLayout()
+        row.setSpacing(7)
+
+        self._btn = QPushButton("LIVE HUD : OFF")
+        self._btn.setFixedHeight(26)
+        self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn.setFont(_mono_font(7, bold=True))
+        self._btn.clicked.connect(self._toggle)
+        row.addWidget(self._btn, stretch=1)
+
+        self._off = QLabel("OFF")
+        self._off.setFont(_mono_font(6, bold=True))
+        self._off.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        row.addWidget(self._off)
+
+        self._slider = QSlider(Qt.Orientation.Horizontal)
+        self._slider.setRange(0, 1)
+        self._slider.setSingleStep(1)
+        self._slider.setPageStep(1)
+        self._slider.setFixedWidth(54)
+        self._slider.setStyleSheet(f"""
+            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 5px; border-radius: 2px; }}
+            QSlider::sub-page:horizontal {{ background: {C.PRI}; border-radius: 2px; }}
+            QSlider::handle:horizontal {{ background: {C.PRI}; width: 12px; margin: -4px 0; border-radius: 6px; }}
+        """)
+        self._slider.valueChanged.connect(self._on_slider)
+        row.addWidget(self._slider)
+
+        self._onlbl = QLabel("ON")
+        self._onlbl.setFont(_mono_font(6, bold=True))
+        self._onlbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        row.addWidget(self._onlbl)
+        lay.addLayout(row)
+
+        hint = QLabel("CAMERA + HAND GESTURE HUD")
+        hint.setFont(_mono_font(6))
+        hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(hint)
+
+        self.set_state(False)
+
+    def set_state(self, on: bool) -> None:
+        on = bool(on)
+        if on == self._on:
+            return
+        self._on = on
+        self._guard = True
+        try:
+            self._slider.setValue(1 if on else 0)
+        finally:
+            self._guard = False
+        self._btn.setText(f"LIVE HUD : {'ON' if on else 'OFF'}")
+        self._btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {C.PRI_GHO if on else C.PANEL};
+                color: {C.PRI if on else C.TEXT_MED};
+                border: 1px solid {C.PRI if on else C.BORDER_A};
+                border-radius: 4px; padding: 0 8px;
+            }}
+            QPushButton:hover {{ border-color: {C.PRI}; }}
+        """)
+        self.update()
+
+    def _emit(self) -> None:
+        self.toggled.emit(self._on)
+
+    def _on_slider(self, value: int) -> None:
+        if self._guard:
+            return
+        self.set_state(value > 0)
+        self._emit()
+
+    def _toggle(self) -> None:
+        self.set_state(not self._on)
+        self._emit()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
+        _draw_panel_frame(p, r)
+        p.setFont(_mono_font(7, bold=True))
+        p.setPen(QPen(qcol(C.GREEN if self._on else C.TEXT_DIM), 1))
+        p.drawText(QRectF(self.width() - 60, 3, 52, 16),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   "ON" if self._on else "OFF")
+        p.setPen(QPen(qcol(C.BORDER, 140), 1))
+        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
+        p.end()
+
+
 class CybersecurityWidget(QWidget):
     """Firewall and Integrity security status rows with compact dots and aligned columns."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(114)
+        self.setFixedHeight(90)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._firewall_pct = 100.0
         self._integrity_pct = 100.0
@@ -2697,32 +2906,15 @@ class CybersecurityWidget(QWidget):
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
-
-        p.setFont(_display_font(8, bold=True, spacing=0.8))
-        p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(QRectF(8, 3, 165, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SECURITY & INTEGRITY")
-        p.setFont(_mono_font(7, bold=True))
-        p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(self.width() - 68, 3, 60, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._crypto_text)
-
-        p.setPen(QPen(qcol(C.BORDER, 140), 1))
-        p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
         mods = (
-            ("FIREWALL",  self._ports_text,  self._threat_text, C.PRI,   False, 22.0, self._firewall_pct),
-            ("INTEGRITY", self._status_text, "KERNEL ARMORED",  C.GREEN if self._integrity_pct > 80 else C.ACC2, True, 67.0, self._integrity_pct),
+            ("FIREWALL",  self._ports_text,  self._threat_text, C.PRI,   False, 2.0, self._firewall_pct),
+            ("INTEGRITY", self._status_text, "KERNEL ARMORED",  C.GREEN if self._integrity_pct > 80 else C.ACC2, True, 47.0, self._integrity_pct),
         )
-        box_w = self.width() - 14.0
+        box_w = self.width() - 4.0
         for name, stat1, stat2, col, has_chk, y, pct in mods:
-            box = QRectF(7.0, y, box_w, 40.0)
-            p.setBrush(QBrush(qcol(C.PANEL)))
-            p.setPen(QPen(qcol(C.BORDER), 1))
-            p.drawRect(box)
+            box = QRectF(2.0, y, box_w, 40.0)
+            _draw_panel_frame(p, box, fill=qcol(C.PANEL), border=qcol(C.BORDER), radius=4.0)
 
             cx, cy = box.left() + 16.0, box.top() + 20.0
             self._draw_shield(p, cx, cy, 8.5, has_check=has_chk, col=col)
@@ -2855,10 +3047,7 @@ class TacticalGlobeMapWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -2884,12 +3073,7 @@ class TacticalGlobeMapWidget(QWidget):
         # Center Telemetry Readout Box
         mid_x = (W - mid_w) / 2.0
         mid_box = QRectF(mid_x, 28.0, mid_w, 122.0)
-        p.fillRect(mid_box, qcol(C.PANEL, 230))
-        p.setPen(QPen(qcol(C.BORDER_A), 1.0))
-        p.drawRect(mid_box)
-
-        # Subtle corner ticks in center telemetry box (keeps text unobstructed)
-        _draw_corner_brackets(p, mid_box, qcol(C.PRI_DIM, 130), size=4.0, width=1.0)
+        _draw_panel_frame(p, mid_box, fill=qcol(C.PANEL, 230), radius=6.0)
 
         rows = (
             ("GLOBAL TRACK", C.PRI, True),
@@ -2988,10 +3172,7 @@ class CyberTerminalWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -3094,10 +3275,7 @@ class CriticalSystemNotificationWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
         p.setFont(_display_font(8, bold=True, spacing=0.8))
         p.setPen(QPen(qcol(C.TEXT), 1))
@@ -3132,9 +3310,13 @@ class CriticalSystemNotificationWidget(QWidget):
             ry = y_start + i * row_h
             row_rect = QRectF(7, ry, self.width() - 14, row_h - 2)
             if sev == "CRIT":
-                p.fillRect(row_rect, qcol("#2b0912", 180))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(qcol("#2b0912", 180)))
+                p.drawRoundedRect(row_rect, 5, 5)
             elif sev == "WARN":
-                p.fillRect(row_rect, qcol("#241806", 160))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(qcol("#241806", 160)))
+                p.drawRoundedRect(row_rect, 5, 5)
 
             # Left-aligned tabular timestamp
             p.setFont(_mono_font(7))
@@ -3587,11 +3769,13 @@ class _MediaSyncService(QObject):
 
 
 class AudioMediaMatrixWidget(QWidget):
-    """Tactical Audio & Media Matrix panel synced to Windows SMTC (Spotify & any app)."""
+    """Tactical audio and media panel synced to Windows SMTC (Spotify & any app)."""
+
+    _vol_read_sig = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(182)
+        self.setFixedHeight(208)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._status = "STANDBY"
@@ -3604,6 +3788,9 @@ class AudioMediaMatrixWidget(QWidget):
         self._last_sync_ts = time.monotonic()
         self._thumb_bytes: bytes = b""
         self._thumb_pixmap: QPixmap | None = None
+        self._vol_guard = False
+        self._last_vol = 70
+        self._mute_restore = 70
 
         self._phase = 0.0
         self._scroll_px = 0.0
@@ -3634,8 +3821,37 @@ class AudioMediaMatrixWidget(QWidget):
         btn_row.addWidget(self._btn_next, 1)
         lay.addLayout(btn_row)
 
+        # Song volume: changes the music app only, not the Windows volume.
+        vol_row = QHBoxLayout()
+        vol_row.setContentsMargins(0, 4, 0, 0)
+        vol_row.setSpacing(5)
+
+        self._btn_mute = self._make_ctrl_btn("MUTE")
+        self._btn_mute.setFixedWidth(58)
+        self._btn_mute.clicked.connect(self._toggle_song_mute)
+        vol_row.addWidget(self._btn_mute)
+
+        vol_lbl = QLabel("VOL")
+        vol_lbl.setFont(_mono_font(7, bold=True))
+        vol_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        vol_row.addWidget(vol_lbl)
+
+        self._vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self._vol_slider.setRange(0, 100)
+        self._vol_slider.setValue(70)
+        self._vol_slider.setFixedHeight(18)
+        self._vol_slider.setStyleSheet(f"""
+            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 4px; border-radius: 2px; }}
+            QSlider::sub-page:horizontal {{ background: {C.PRI}; border-radius: 2px; }}
+            QSlider::handle:horizontal {{ background: {C.PRI}; width: 10px; margin: -4px 0; border-radius: 5px; }}
+        """)
+        self._vol_slider.valueChanged.connect(self._on_volume_changed)
+        vol_row.addWidget(self._vol_slider, stretch=1)
+        lay.addLayout(vol_row)
+
         self._sync = _MediaSyncService(self)
         self._sync.state_changed.connect(self._on_media_state)
+        self._vol_read_sig.connect(self._on_volume_read)
         self._sync.start()
 
         self._anim_tmr = QTimer(self)
@@ -3687,6 +3903,7 @@ class AudioMediaMatrixWidget(QWidget):
         if new_title != self._title:
             self._scroll_px = 0.0
             self._scroll_pause = 28
+            self._refresh_song_volume()
         self._status = str(state.get("status", "STANDBY") or "STANDBY")
         self._title = new_title
         self._artist = str(state.get("artist", "") or "")
@@ -3725,6 +3942,60 @@ class AudioMediaMatrixWidget(QWidget):
         if h > 0:
             return f"{h}:{m:02d}:{s:02d}"
         return f"{m:02d}:{s:02d}"
+
+    def _set_song_volume(self, pct: int) -> None:
+        src = self._source
+
+        def _work():
+            try:
+                from core.media_volume import set_volume
+                set_volume(src, int(pct))
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True, name="ultravis-song-volume").start()
+
+    def _on_volume_changed(self, pct: int) -> None:
+        if self._vol_guard:
+            return
+        self._last_vol = int(pct)
+        if int(pct) > 0:
+            self._mute_restore = int(pct)
+            self._btn_mute.setText("MUTE")
+        self._set_song_volume(pct)
+
+    def _on_volume_read(self, pct: int) -> None:
+        self._vol_guard = True
+        try:
+            self._vol_slider.setValue(int(pct))
+        finally:
+            self._vol_guard = False
+        self._last_vol = int(pct)
+        if int(pct) > 0:
+            self._mute_restore = int(pct)
+
+    def _refresh_song_volume(self) -> None:
+        src = self._source
+
+        def _work():
+            try:
+                from core.media_volume import get_volume
+                v = get_volume(src)
+                if v is not None:
+                    self._vol_read_sig.emit(int(v))
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True, name="ultravis-song-volume-read").start()
+
+    def _toggle_song_mute(self) -> None:
+        if self._vol_slider.value() > 0:
+            self._mute_restore = self._vol_slider.value()
+            self._vol_slider.setValue(0)
+            self._btn_mute.setText("UNMUTE")
+        else:
+            self._vol_slider.setValue(int(self._mute_restore or 70))
+            self._btn_mute.setText("MUTE")
 
     def _tick(self) -> None:
         dt = 0.045
@@ -3781,20 +4052,9 @@ class AudioMediaMatrixWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
-        p.fillRect(r, qcol(C.PANEL2))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRect(r)
-        _draw_corner_brackets(p, r, qcol(C.PRI_DIM, 210), size=4.0, width=1.1)
+        _draw_panel_frame(p, r)
 
-        # Header row
-        p.setFont(_display_font(8, bold=True, spacing=0.8))
-        p.setPen(QPen(qcol(C.TEXT), 1))
-        p.drawText(
-            QRectF(8, 3, self.width() - 88, 16),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "AUDIO & MEDIA MATRIX",
-        )
-
+        # Header row: the title text was removed on request; status only.
         if self._status == "PLAYING":
             st_txt, st_col = "ACTIVE", C.GREEN
         elif self._status == "PAUSED":
@@ -5915,7 +6175,7 @@ class RemoteKeyOverlay(QWidget):
         self._qr_label.setText("✓")
         self._qr_label.setFont(QFont("Courier New", 54, QFont.Weight.Bold))
         self._qr_label.setStyleSheet(
-            "color: #00ff88; background: #001a0d; border-radius: 10px;"
+            f"color: {C.GREEN}; background: {C.PRI_GHO}; border-radius: 10px;"
         )
         self._timer_lbl.setText("Phone connected — JARVIS ready")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
@@ -6105,6 +6365,7 @@ class MainWindow(QMainWindow):
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
+    _dm_search_sig  = pyqtSignal()           # Ctrl+K: focus the command / DM search box
     _video_open_sig  = pyqtSignal(str, str, bool, str)  # video, title, muted, audio
     _video_close_sig = pyqtSignal()
     _video_mute_sig  = pyqtSignal(bool)
@@ -6119,6 +6380,12 @@ class MainWindow(QMainWindow):
     _gesture_zoom_sig  = pyqtSignal(float)     # scale factor from 2-hand gesture
     _gesture_pan_sig   = pyqtSignal(float, float) # (dx, dy) avatar look pan
     _finger_pointer_sig = pyqtSignal(float, float, str) # (norm_x, norm_y, action: "move"|"open_2finger"|"release")
+    _gesture_close_hud_sig = pyqtSignal()
+    _gesture_desktop_sig   = pyqtSignal()
+    _gesture_drag_sig      = pyqtSignal(str, bool)      # (window_title, is_dragging)
+    _gesture_select_sig    = pyqtSignal(str)            # (selected_window_title)
+    _gesture_enable_sig    = pyqtSignal(bool)           # thread-safe toggle from voice AI tool
+    _gesture_calibrate_sig = pyqtSignal()
     _news_cmd_sig       = pyqtSignal(str, int)          # ("close"|"open", index)
 
 
@@ -6403,7 +6670,17 @@ class MainWindow(QMainWindow):
         self._gesture_zoom_sig.connect(self._on_gesture_zoom)
         self._gesture_pan_sig.connect(self._on_gesture_pan)
         self._finger_pointer_sig.connect(self.hud.on_camera_finger_pointer)
+        self._gesture_close_hud_sig.connect(self._on_gesture_close_hud)
+        self._gesture_desktop_sig.connect(self._on_gesture_desktop)
+        self._gesture_drag_sig.connect(self._on_gesture_window_drag)
+        self._gesture_select_sig.connect(self._on_gesture_window_select)
+        self._gesture_enable_sig.connect(self._toggle_gestures)
+        self._gesture_calibrate_sig.connect(self._on_gesture_calibrate)
         self._gesture_tracker = None
+        self._gesture_hud = None
+        self._voice_box = None
+        self.on_voiceprint_updated = None
+        QTimer.singleShot(950, self._check_voice_enrollment_on_startup)
         self._cam_stop = threading.Event()
 
         self._fullscreen_news_modal = FullscreenNewsModal(self.centralWidget())
@@ -6435,6 +6712,18 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._on_escape_pressed)
+
+        # Ctrl+K: global search. Bring the app forward and focus the search box.
+        sc_dm = QShortcut(QKeySequence("Ctrl+K"), self)
+        sc_dm.activated.connect(self._focus_command_search)
+        self._dm_hotkey = None
+        try:
+            from core.hotkey import ToggleHotkey
+            self._dm_hotkey = ToggleHotkey(lambda: self._dm_search_sig.emit(), chord=("ctrl", "k"))
+            self._dm_hotkey.start()
+        except Exception:
+            self._dm_hotkey = None
+        self._dm_search_sig.connect(self._focus_command_search)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -7041,9 +7330,20 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self._gesture_tracker = None
+        if getattr(self, "_gesture_hud", None) is not None:
+            try:
+                self._gesture_hud.close()
+            except Exception:
+                pass
+            self._gesture_hud = None
         if getattr(self, "_media_matrix", None) is not None:
             try:
                 self._media_matrix.stop()
+            except Exception:
+                pass
+        if getattr(self, "_dm_hotkey", None) is not None:
+            try:
+                self._dm_hotkey.stop()
             except Exception:
                 pass
         self.stop_camera_stream()
@@ -7320,11 +7620,13 @@ class MainWindow(QMainWindow):
         self._packet_flow = NetworkPacketFlowMonitor()
         c_lay.addWidget(self._packet_flow)
 
-        self._health_log = SystemHealthLogWidget()
-        c_lay.addWidget(self._health_log)
+        # Swapped: Audio & Media Matrix placed in System Health's position
+        self._media_matrix = AudioMediaMatrixWidget()
+        c_lay.addWidget(self._media_matrix)
 
-        self._cybersecurity = CybersecurityWidget()
-        c_lay.addWidget(self._cybersecurity)
+        self._live_hud_dock = LiveHudDock()
+        self._live_hud_dock.toggled.connect(self._toggle_gestures)
+        c_lay.addWidget(self._live_hud_dock)
 
         c_lay.addStretch()
 
@@ -7391,11 +7693,23 @@ class MainWindow(QMainWindow):
         self._throughput = NetworkThroughputChart()
         inner_lay.addWidget(self._throughput)
 
-        self._log = CriticalSystemNotificationWidget()
-        inner_lay.addWidget(self._log)
+        # System Notifications removed from UI; keep silent shim for log callers
+        self._log = type(
+            "_SilentLogShim",
+            (),
+            {
+                "_ai_name_lc": "ultravis",
+                "append_log": staticmethod(lambda msg: None),
+            },
+        )()
 
-        self._media_matrix = AudioMediaMatrixWidget()
-        inner_lay.addWidget(self._media_matrix)
+        # Placed Security & Integrity in System Notifications' former slot
+        self._cybersecurity = CybersecurityWidget()
+        inner_lay.addWidget(self._cybersecurity)
+
+        # Swapped: System Health placed in Audio & Media Matrix's former slot
+        self._health_log = SystemHealthLogWidget()
+        inner_lay.addWidget(self._health_log)
 
         inner_lay.addWidget(_sec("DATA UPLINK"))
         self._drop_zone = FileDropZone()
@@ -7508,7 +7822,72 @@ class MainWindow(QMainWindow):
         self._gesture_btn.clicked.connect(self._toggle_gestures)
         lay.addWidget(self._gesture_btn)
 
+        self._voice_id_btn = QPushButton("VOICE ID")
+        self._voice_id_btn.setFixedHeight(30)
+        self._voice_id_btn.setFont(_mono_font(8, bold=True))
+        self._voice_id_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._voice_id_btn.setToolTip("Open Voice Recognition Box (PC-bound voice lock & test)")
+        self._voice_id_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {C.PANEL}; color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 15px; padding: 0 11px;
+            }}
+            QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
+            QPushButton:focus {{ border: 1.5px solid {C.PRI}; }}
+        """)
+        self._voice_id_btn.clicked.connect(lambda: self.open_voice_recognition_box(first_run=False))
+        lay.addWidget(self._voice_id_btn)
+
         return bar
+
+    def _focus_command_search(self) -> None:
+        """Ctrl+K: bring ULTRAVIS to the front and focus the command search box."""
+        try:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+        try:
+            self._input.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            self._input.selectAll()
+        except Exception:
+            pass
+
+    def _check_voice_enrollment_on_startup(self) -> None:
+        """Auto-open Voice Recognition Box when no voiceprint is bound to THIS PC."""
+        if VoiceRecognitionBox is None:
+            return
+        try:
+            if not _voice_enrolled_this_pc():
+                self._log.append_log("SYS: No voiceprint bound to this PC — opening Voice Recognition Box.")
+                self.open_voice_recognition_box(first_run=True)
+        except Exception as e:
+            self._log.append_log(f"ERR: Voice Recognition Box check failed: {e}")
+
+    def open_voice_recognition_box(self, first_run: bool = False) -> None:
+        """Pop up the PC-bound Voice Recognition Box dialog."""
+        if VoiceRecognitionBox is None:
+            self._log.append_log("ERR: Voice Recognition Box module not available.")
+            return
+        if self._voice_box is not None and self._voice_box.isVisible():
+            self._voice_box.raise_()
+            self._voice_box.activateWindow()
+            return
+        self._voice_box = VoiceRecognitionBox(self, first_run=first_run)
+        self._voice_box.voiceprint_updated.connect(self._on_voiceprint_updated)
+        self._voice_box.show()
+        self._voice_box.raise_()
+        self._voice_box.activateWindow()
+
+    def _on_voiceprint_updated(self) -> None:
+        self._log.append_log("SYS: PC-bound voiceprint updated — speaker lock refreshed.")
+        cb = getattr(self, "on_voiceprint_updated", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception as e:
+                self._log.append_log(f"ERR: Failed to reload speaker verifier: {e}")
 
     def _build_quick_drawer(self) -> QWidget:
         """Floating overlay panel shown when the ⚙ header button is toggled."""
@@ -7518,7 +7897,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid {C.PRI_DIM}; border-radius: 3px;
                 text-align: left; padding: 0 8px;
             }}
-            QPushButton:hover {{ background: #0c3525; border-color: {C.PRI}; }}
+            QPushButton:hover {{ background: {C.BORDER}; border-color: {C.PRI}; }}
         """
         _BTN_STYLE_DIM = f"""
             QPushButton {{
@@ -7686,36 +8065,116 @@ class MainWindow(QMainWindow):
         self._quick_drawer.adjustSize()
         self._quick_drawer.setGeometry(12, 48, _W, self._quick_drawer.sizeHint().height())
 
+    def set_gestures_enabled(self, enabled: bool) -> None:
+        """Thread-safe entrypoint for voice AI tool actions/gesture_control.py."""
+        self._gesture_enable_sig.emit(bool(enabled))
+
+    def calibrate_gestures(self) -> None:
+        """Thread-safe adaptive calibration trigger."""
+        self._gesture_calibrate_sig.emit()
+
+    def _on_gesture_calibrate(self) -> None:
+        if self._gesture_tracker and self._gesture_tracker.is_running:
+            self._gesture_tracker.calibrate()
+            self.hud.show_gesture_feedback("◈ ADAPTIVE CALIBRATION STARTED")
+            self._log.append_log("SYS: Gesture adaptive calibration started (slowly open & close hand).")
+
+    def _on_gesture_desktop(self) -> None:
+        _play_jarvis_hologram_sound()
+        self.hud.show_gesture_feedback("◈ SHOW DESKTOP (OPEN+CLOSE ×1)")
+        self._log.append_log("GESTURE: Open+Close hand (1×) → Show Main Desktop.")
+
+    def _on_gesture_window_drag(self, title: str, dragging: bool) -> None:
+        if dragging:
+            self.hud.show_gesture_feedback(f"◈ DRAGGING: {title[:22]}")
+            self._log.append_log(f"GESTURE: Pinch drag started → '{title}'.")
+        else:
+            self.hud.show_gesture_feedback("◈ WINDOW RELEASED")
+
+    def _on_gesture_window_select(self, title: str) -> None:
+        self.hud.show_gesture_feedback(f"◈ SELECTED: {title[:22]}")
+        self._log.append_log(f"GESTURE: Window selected → '{title}' (pinch to drag it).")
+
+    def _on_gesture_close_hud(self) -> None:
+        _play_jarvis_hologram_sound()
+        self.hud.show_gesture_feedback("◈ 2× OPEN+CLOSE → GESTURES & HUD CLOSED")
+        self._log.append_log("GESTURE: Open+Close hand (2×) → Closing Live Gesture HUD & stopping gestures.")
+        self._toggle_gestures(False)
+
     def _toggle_gestures(self, checked: bool = None):
         if checked is None:
             checked = getattr(self, '_gesture_btn', None) and self._gesture_btn.isChecked()
         if checked:
             if GestureTracker is None:
-                self._log.append_log("ERR: Gesture Tracker not available (opencv/mediapipe missing).")
+                self._log.append_log("ERR: Gesture Tracker not available (opencv missing).")
                 if hasattr(self, '_gesture_btn'):
                     self._gesture_btn.setChecked(False)
                 return
-            cam_idx = 0
+            if self._gesture_tracker and self._gesture_tracker.is_running:
+                if self._gesture_hud is not None:
+                    self._gesture_hud.show()
+                    self._gesture_hud.raise_()
+                return
+            # -1 = let the tracker pick the first camera that gives a real
+            # image (skips virtual cameras that only show noise).
+            cam_idx = -1
             try:
                 cfg = _read_full_config()
-                cam_idx = int(cfg.get("camera_index", 0))
+                if cfg.get("gesture_camera_index") is not None:
+                    cam_idx = int(cfg.get("gesture_camera_index"))
             except Exception:
                 pass
-            
+
+            # Create & show floating Live Gesture HUD
+            if GestureHUDWindow is not None:
+                if self._gesture_hud is None:
+                    self._gesture_hud = GestureHUDWindow(None)
+                    self._gesture_hud.close_requested.connect(lambda: self._toggle_gestures(False))
+                    self._gesture_hud.calibrate_requested.connect(self._on_gesture_calibrate)
+                    self._gesture_hud.pause_toggled.connect(
+                        lambda p: self._gesture_tracker.set_paused(p) if self._gesture_tracker else None
+                    )
+                    self._gesture_hud.pc_control_toggled.connect(
+                        lambda en: self._gesture_tracker.set_pc_control_enabled(en) if self._gesture_tracker else None
+                    )
+                self._gesture_hud.show()
+                self._gesture_hud.raise_()
+
+            hud_ref = self._gesture_hud
             self._gesture_tracker = GestureTracker(
                 camera_index=cam_idx,
                 on_swipe=lambda d: self._gesture_swipe_sig.emit(d),
                 on_pan=lambda dx, dy: self._gesture_pan_sig.emit(dx, dy),
                 on_finger_pointer=lambda x, y, act: self._finger_pointer_sig.emit(x, y, act),
+                on_frame=(lambda fr: hud_ref.frame_received.emit(fr)) if hud_ref is not None else None,
+                on_telemetry=(lambda data: hud_ref.telemetry_received.emit(data)) if hud_ref is not None else None,
+                on_close_hud=lambda: self._gesture_close_hud_sig.emit(),
+                on_desktop_toggle=lambda: self._gesture_desktop_sig.emit(),
+                on_window_drag=lambda t, d: self._gesture_drag_sig.emit(t, d),
+                on_window_select=lambda t: self._gesture_select_sig.emit(t),
+                enable_pc_control=True,
             )
+            if hud_ref is not None:
+                try:
+                    self._gesture_tracker.set_excluded_hwnd(int(hud_ref.winId()))
+                except Exception:
+                    pass
+            # The main ULTRAVIS window is NOT excluded: the user wants to drag
+            # it with the pinch gesture too.
+
             if self._gesture_tracker.start():
-                self.hud.show_gesture_feedback("◈ HAND SWIPE & FINGER CONTROL ACTIVE")
-                self._log.append_log("SYS: Gesture & Finger Control activated (1-Finger: Drag News | 2-Finger: Open News | Hand Swipe: Switch HUD).")
+                self.hud.show_gesture_feedback("◈ ADAPTIVE GESTURES & LIVE HUD ACTIVE")
+                self._log.append_log(
+                    "SYS: Adaptive Gestures & Live HUD ON "
+                    "(Pinch: Drag Window | Open+Close ×1: Desktop | Open+Close ×2: Close HUD)."
+                )
                 if hasattr(self, '_gesture_btn'):
                     self._gesture_btn.setChecked(True)
                     self._gesture_btn.setText("GESTURES: ON")
             else:
                 self._gesture_tracker = None
+                if self._gesture_hud is not None:
+                    self._gesture_hud.hide()
                 self._log.append_log("ERR: Failed to open camera for gesture tracking.")
                 if hasattr(self, '_gesture_btn'):
                     self._gesture_btn.setChecked(False)
@@ -7724,11 +8183,19 @@ class MainWindow(QMainWindow):
             if self._gesture_tracker:
                 self._gesture_tracker.stop()
                 self._gesture_tracker = None
-            self.hud.show_gesture_feedback("◈ GESTURE TRACKING OFF")
-            self._log.append_log("SYS: Gesture Tracking stopped.")
+            if self._gesture_hud is not None:
+                try:
+                    self._gesture_hud.hide()
+                except Exception:
+                    pass
+            self.hud.show_gesture_feedback("◈ GESTURE TRACKING & HUD OFF")
+            self._log.append_log("SYS: Gesture Tracking & Live HUD stopped.")
             if hasattr(self, '_gesture_btn'):
                 self._gesture_btn.setChecked(False)
                 self._gesture_btn.setText("GESTURES: OFF")
+        if getattr(self, "_live_hud_dock", None) is not None:
+            self._live_hud_dock.set_state(
+                bool(self._gesture_tracker and self._gesture_tracker.is_running))
 
     _THEME_PALETTES = [
         ("#38bdf8", "ULTRAVIS BLUE"),
@@ -9201,6 +9668,7 @@ class MainWindow(QMainWindow):
         self.hud._grid_cache = None
         self.hud.update()
         self._style_listen_btn()
+        self._style_mute_btn()
         self._apply_state(getattr(self.hud, "state", "ONLINE"))
         self._sync_mode_card()
 
@@ -9279,12 +9747,13 @@ class MainWindow(QMainWindow):
             """)
         else:
             self._mute_btn.setText("MIC: ACTIVE")
+            hover_bg = "#3d0611" if self._spider_mode else "#0a2e20"
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: {C.PRI_GHO}; color: {C.GREEN};
                     border: 1px solid {C.GREEN_D}; border-radius: 3px; padding: 0 10px;
                 }}
-                QPushButton:hover {{ background: #0a2e20; border: 1px solid {C.GREEN}; }}
+                QPushButton:hover {{ background: {hover_bg}; border: 1px solid {C.GREEN}; }}
                 QPushButton:focus {{ border: 1.5px solid {C.WHITE}; }}
             """)
 
