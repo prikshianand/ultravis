@@ -1,21 +1,5 @@
 [
   {
-    "title": "Bekhayali (From \"Kabir Singh\")",
-    "artist": "Sachet Tandon",
-    "album": "Bekhayali (From \"Kabir Singh\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:08:38"
-  },
-  {
-    "title": "Pal",
-    "artist": "Javed-Mohsin",
-    "album": "Pal",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:14:42"
-  },
-  {
     "title": "Khairiyat",
     "artist": "Pritam",
     "album": "Chhichhore",
@@ -398,5 +382,21 @@
     "source": "CHROME",
     "status": "PLAYING",
     "timestamp": "2026-12-23 22:02:53"
+  },
+  {
+    "title": "MONTAGEM URANIUM - Slowed",
+    "artist": "ZAYLO",
+    "album": "MONTAGEM URANIUM",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 00:46:04"
+  },
+  {
+    "title": "ज़िंदगी में पहली बार पिया Diesel 🤤⛽️ Next Level Road Trip with XUV7XO 🔥",
+    "artist": "Arun Panwar",
+    "album": "",
+    "source": "CHROME",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 00:49:52"
   }
 ]
