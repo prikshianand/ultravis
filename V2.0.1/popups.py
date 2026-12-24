@@ -24,6 +24,7 @@ from theme import CYAN_PALETTE, Palette, display_font, mono_font, qcol
 _APP_DIR = Path(__file__).resolve().parent
 API_KEY_FILES = (
     _APP_DIR / "config" / "api_keys.json",
+    _APP_DIR.parent / "config" / "api_keys.json",
     _APP_DIR.parent / "ULTRAVIS-by prikshit" / "config" / "api_keys.json",
     Path.home() / ".ultravis" / "api_keys.json",
 )

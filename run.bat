@@ -65,7 +65,7 @@ if %ERRORLEVEL% NEQ 0 (
     )
 )
 
-"%PY_BIN%" main.py
+"%PY_BIN%" "V2.0.1\main.py"
 
 if %ERRORLEVEL% NEQ 0 (
     echo.
