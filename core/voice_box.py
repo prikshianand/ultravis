@@ -63,19 +63,19 @@ _TEST_SECONDS = 3.0
 
 
 class _C:
-    BG = "#020702"
-    PANEL = "#040f04"
-    PANEL2 = "#071807"
-    BORDER = "#143d0c"
-    BORDER_B = "#2fb818"
-    PRI = "#39ff14"
-    ACC = "#66ff33"
+    BG = "#081018"
+    PANEL = "#0a1622"
+    PANEL2 = "#0c1824"
+    BORDER = "#16384A"
+    BORDER_B = "#00b8cc"
+    PRI = "#00F0FF"
+    ACC = "#00E699"
     AMBER = "#f59e0b"
-    RED = "#ff2e2e"
-    TEXT = "#dcfcd6"
-    TEXT_DIM = "#639e58"
-    WHITE = "#f3fff0"
-    BAR_BG = "#0c2408"
+    RED = "#FF3B5C"
+    TEXT = "#dcf4fa"
+    TEXT_DIM = "#8FB8CC"
+    WHITE = "#f0fbff"
+    BAR_BG = "#0d2230"
 
 
 def _mono(size: int, bold: bool = False) -> QFont:
@@ -401,16 +401,24 @@ class VoiceRecognitionBox(QDialog):
                 dots.append(f"○ Sample {i + 1}")
         self._sample_dots.setText("     ".join(dots))
 
-        if n < 3:
+        if self._is_enrolled and n == 0:
+            self._step_lbl.setText("VOICE VERIFICATION — SAY:")
+            self._phrase_lbl.setText("“Hey Ultravis, verify my voice.”")
+            self._rec_btn.setText("✓ ALREADY ENROLLED")
+            self._rec_btn.setEnabled(False)
+            self._test_btn.setText("VERIFY VOICE")
+        elif n < 3:
             self._step_lbl.setText(f"STEP {n + 1} OF 3 — READ ALOUD:")
             self._phrase_lbl.setText(_PHRASES[n])
             self._rec_btn.setText(f"● RECORD SAMPLE {n + 1}/3")
             self._rec_btn.setEnabled(not self._recording and _HAVE_SD)
+            self._test_btn.setText("TEST VOICE")
         else:
-            self._step_lbl.setText("ENROLLMENT COMPLETE — TEST YOUR VOICE!")
-            self._phrase_lbl.setText("Click TEST VOICE below to verify only your voice unlocks Ultravis.")
+            self._step_lbl.setText("ENROLLMENT COMPLETE — VERIFY YOUR VOICE!")
+            self._phrase_lbl.setText("Say “Hey Ultravis, verify my voice” and click VERIFY VOICE.")
             self._rec_btn.setText("✓ 3/3 RECORDED")
             self._rec_btn.setEnabled(False)
+            self._test_btn.setText("VERIFY VOICE")
 
         self._test_btn.setEnabled(not self._recording and self._is_enrolled and _HAVE_SD)
         self._save_btn.setEnabled(not self._recording and self._is_enrolled)

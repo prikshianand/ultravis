@@ -1,21 +1,5 @@
 [
   {
-    "title": "Khairiyat",
-    "artist": "Pritam",
-    "album": "Chhichhore",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:19:50"
-  },
-  {
-    "title": "Mast Magan (From \"2 States)",
-    "artist": "Arijit Singh",
-    "album": "Love Dose Arijit Singh",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:24:31"
-  },
-  {
     "title": "Kaali Hoodie",
     "artist": "Sidhu Moose Wala",
     "album": "Kaali Hoodie",
@@ -398,5 +382,21 @@
     "source": "CHROME",
     "status": "PAUSED",
     "timestamp": "2026-12-25 00:49:52"
+  },
+  {
+    "title": "MONTAGEM URANIUM - Slowed",
+    "artist": "ZAYLO",
+    "album": "MONTAGEM URANIUM",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 09:24:17"
+  },
+  {
+    "title": "ULTRA BEEPER FUNK",
+    "artist": "PhandeoOn",
+    "album": "ULTRA BEEPER FUNK",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 14:45:24"
   }
 ]
