@@ -472,4 +472,66 @@ def get_voice_barge_in_enabled() -> bool:
 
 
 def save_voice_barge_in_enabled(enabled: bool) -> None:
-    _patch_config(voice_barge_in_enabled=bool(enabled))
+    _patch_config(voice_barge_in_enabled=bool(enabled))
+
+
+# ── App-only Brightness Level (25..125%, default 100%) ────────────────────────
+def get_app_brightness() -> int:
+    """Return the saved in-app brightness level (25..125%)."""
+    try:
+        v = int(load_api_keys().get("app_brightness", 100))
+        return max(25, min(125, v))
+    except Exception:
+        return 100
+
+
+def save_app_brightness(level: int) -> None:
+    """Persist the in-app brightness level (25..125%)."""
+    lvl = max(25, min(125, int(level)))
+    _patch_config(app_brightness=lvl)
+
+
+# ── Gemini Model Selection ────────────────────────────────────────────────────
+GEMINI_MODELS = [
+    ("gemini-2.5-flash", "Gemini 2.5 Flash — Fast multimodal"),
+    ("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite — Ultra fast & light"),
+    ("gemini-2.5-pro", "Gemini 2.5 Pro — Best reasoning"),
+    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite — Default fast"),
+    ("gemini-3.5-flash", "Gemini 3.5 Flash — Balanced"),
+    ("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite — Fast lightweight"),
+    ("gemini-3.1-flash-live-preview", "Gemini 3.1 Flash Live — Real-time voice"),
+    ("gemini-3.6-flash", "Gemini 3.6 Flash — Preview"),
+    ("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
+    ("gemini-flash-latest", "Gemini Flash Latest (Auto)"),
+    ("gemini-flash-lite-latest", "Gemini Flash-Lite Latest (Auto)"),
+]
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_LIVE_MODEL = "models/gemini-3.1-flash-live-preview"
+
+
+def get_gemini_model() -> str:
+    """Return the user's preferred Gemini model ID."""
+    v = str(load_api_keys().get("gemini_model", "") or "").strip()
+    return v or DEFAULT_GEMINI_MODEL
+
+
+def save_gemini_model(model_id: str) -> None:
+    """Persist the user's preferred Gemini model ID."""
+    m = str(model_id or "").strip().removeprefix("models/")
+    _patch_config(gemini_model=m or DEFAULT_GEMINI_MODEL)
+
+
+def get_gemini_live_model() -> str:
+    """Return the user's preferred Gemini Live voice model ID."""
+    v = str(load_api_keys().get("gemini_live_model", "") or "").strip()
+    if not v:
+        return DEFAULT_GEMINI_LIVE_MODEL
+    return v if v.startswith("models/") else f"models/{v}"
+
+
+def save_gemini_live_model(model_id: str) -> None:
+    """Persist the user's preferred Gemini Live voice model ID."""
+    m = str(model_id or "").strip()
+    if m and not m.startswith("models/"):
+        m = f"models/{m}"
+    _patch_config(gemini_live_model=m or DEFAULT_GEMINI_LIVE_MODEL)

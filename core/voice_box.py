@@ -104,10 +104,12 @@ class VoiceRecognitionBox(QDialog):
 
     # Emitted whenever a voiceprint is saved/activated so main app can reload live
     voiceprint_updated = pyqtSignal()
+    # Emitted when a voice verification test passes (True) or fails/skips (False)
+    voice_verified_changed = pyqtSignal(bool)
 
-    def __init__(self, parent=None, first_run: bool = False):
+    def __init__(self, parent=None, first_run: bool = False, test_only: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("VOICE RECOGNITION BOX")
+        self.setWindowTitle("VOICE TEST" if test_only else "VOICE RECOGNITION BOX")
         self.setWindowFlags(
             Qt.WindowType.Dialog
             | Qt.WindowType.WindowStaysOnTopHint
@@ -116,10 +118,12 @@ class VoiceRecognitionBox(QDialog):
         )
         self.setFixedWidth(480)
         self._first_run = bool(first_run)
+        self._is_enrolled = is_enrolled_for_this_pc()
+        self._test_only = bool(test_only and self._is_enrolled)
+        self._verified_ok = False
         self._engine = active_engine_name()
         self._samples: list[np.ndarray] = []
         self._recording = False
-        self._is_enrolled = is_enrolled_for_this_pc()
         self._default_thr = default_threshold_for_engine(self._engine)
 
         self._build_ui()
@@ -211,12 +215,20 @@ class VoiceRecognitionBox(QDialog):
         root.addLayout(hdr)
 
         # Intro notice
-        intro_txt = (
-            "New PC detected — take this quick voice test so Ultravis locks onto YOUR voice only. "
-            "Anyone standing beside you will be ignored."
-            if self._first_run
-            else "Enroll or test your PC-bound voiceprint so only your voice can command Ultravis."
-        )
+        if self._test_only:
+            intro_txt = (
+                "Voiceprint memorized on this PC — run a quick Voice Test only to unlock full mode. "
+                "If your voice does not match, Ultravis & Spidervis stay in Offline / Standby mode."
+            )
+        elif self._first_run:
+            intro_txt = (
+                "New PC detected — take this quick voice setup once so Ultravis memorizes YOUR voice only. "
+                "Anyone standing beside you will be ignored."
+            )
+        else:
+            intro_txt = (
+                "Your voiceprint is memorized on this PC. Click TEST VOICE to verify, or RESET to re-enroll."
+            )
         intro = QLabel(intro_txt)
         intro.setWordWrap(True)
         intro.setFont(_mono(8))
@@ -375,16 +387,16 @@ class VoiceRecognitionBox(QDialog):
 
         # Bottom Row
         bot = QHBoxLayout()
-        self._save_btn = QPushButton("DONE • ACTIVATE LOCK")
+        self._save_btn = QPushButton("UNLOCK FULL MODE" if self._test_only else "DONE • ACTIVATE LOCK")
         self._save_btn.setFont(_mono(8, bold=True))
         self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._save_btn.clicked.connect(self._on_done_clicked)
         bot.addWidget(self._save_btn, stretch=2)
 
-        skip_btn = QPushButton("LATER")
+        skip_btn = QPushButton("OFFLINE / STANDBY" if self._test_only else "LATER")
         skip_btn.setFont(_mono(8))
         skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        skip_btn.clicked.connect(self.reject)
+        skip_btn.clicked.connect(self._on_offline_clicked)
         bot.addWidget(skip_btn)
         root.addLayout(bot)
 
@@ -401,19 +413,35 @@ class VoiceRecognitionBox(QDialog):
                 dots.append(f"○ Sample {i + 1}")
         self._sample_dots.setText("     ".join(dots))
 
-        if self._is_enrolled and n == 0:
+        if self._test_only:
+            self._sample_dots.hide()
+            self._rec_btn.hide()
+            self._reset_btn.hide()
+            self._step_lbl.setText("VOICE TEST ONLY — SAY:")
+            self._phrase_lbl.setText("“Hey Ultravis, verify my voice.”")
+            self._test_btn.setText("VERIFY VOICE")
+        elif self._is_enrolled and n == 0:
+            self._sample_dots.show()
+            self._rec_btn.show()
+            self._reset_btn.show()
             self._step_lbl.setText("VOICE VERIFICATION — SAY:")
             self._phrase_lbl.setText("“Hey Ultravis, verify my voice.”")
-            self._rec_btn.setText("✓ ALREADY ENROLLED")
+            self._rec_btn.setText("✓ VOICE MEMORIZED")
             self._rec_btn.setEnabled(False)
             self._test_btn.setText("VERIFY VOICE")
         elif n < 3:
+            self._sample_dots.show()
+            self._rec_btn.show()
+            self._reset_btn.show()
             self._step_lbl.setText(f"STEP {n + 1} OF 3 — READ ALOUD:")
             self._phrase_lbl.setText(_PHRASES[n])
             self._rec_btn.setText(f"● RECORD SAMPLE {n + 1}/3")
             self._rec_btn.setEnabled(not self._recording and _HAVE_SD)
             self._test_btn.setText("TEST VOICE")
         else:
+            self._sample_dots.show()
+            self._rec_btn.show()
+            self._reset_btn.show()
             self._step_lbl.setText("ENROLLMENT COMPLETE — VERIFY YOUR VOICE!")
             self._phrase_lbl.setText("Say “Hey Ultravis, verify my voice” and click VERIFY VOICE.")
             self._rec_btn.setText("✓ 3/3 RECORDED")
@@ -421,7 +449,10 @@ class VoiceRecognitionBox(QDialog):
             self._test_btn.setText("VERIFY VOICE")
 
         self._test_btn.setEnabled(not self._recording and self._is_enrolled and _HAVE_SD)
-        self._save_btn.setEnabled(not self._recording and self._is_enrolled)
+        if self._test_only:
+            self._save_btn.setEnabled(not self._recording and self._verified_ok)
+        else:
+            self._save_btn.setEnabled(not self._recording and self._is_enrolled)
         self._reset_btn.setEnabled(not self._recording)
 
         if not _HAVE_SD:
@@ -445,7 +476,9 @@ class VoiceRecognitionBox(QDialog):
             chunks.append(arr)
             captured += arr.size
             rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
-            self._level_sig.emit(int(min(100, rms * 420)))
+            # Non-linear curve so quieter/distant speech still reads visibly
+            level = int(min(100, (max(0.0, rms) ** 0.65) * 280))
+            self._level_sig.emit(level)
             self._progress_sig.emit(int(min(100, (captured / max(1, total_samples)) * 100)))
 
         try:
@@ -549,6 +582,7 @@ class VoiceRecognitionBox(QDialog):
 
     def _on_test_done(self, matched: bool, score: float, message: str) -> None:
         self._recording = False
+        self._verified_ok = bool(matched)
         pct = int(round(max(0.0, min(1.0, score)) * 100))
         self._score_bar.setValue(pct)
         self._score_val.setText(f"{pct}%")
@@ -556,8 +590,21 @@ class VoiceRecognitionBox(QDialog):
         self._score_bar.setStyleSheet(
             f"QProgressBar::chunk {{ background: {col}; border-radius: 1px; }}"
         )
+        if not matched:
+            message = f"{message} Staying in Offline / Standby mode."
         self._set_status(message, col)
+        self.voice_verified_changed.emit(bool(matched))
         self._refresh_state()
+
+    def _on_offline_clicked(self) -> None:
+        if self._is_enrolled and not self._verified_ok:
+            self.voice_verified_changed.emit(False)
+        self.reject()
+
+    def reject(self) -> None:
+        if self._is_enrolled and not self._verified_ok:
+            self.voice_verified_changed.emit(False)
+        super().reject()
 
     def _reset_samples(self) -> None:
         if self._recording:
@@ -582,4 +629,6 @@ class VoiceRecognitionBox(QDialog):
                 sample_count=int(profile.get("sample_count", 3)),
             )
             self.voiceprint_updated.emit()
+        if self._verified_ok:
+            self.voice_verified_changed.emit(True)
         self.accept()

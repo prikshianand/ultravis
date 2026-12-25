@@ -44,7 +44,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QMainWindow, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
@@ -1903,22 +1903,124 @@ class HudCanvas(QWidget):
             p.setPen(QPen(sc, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawArc(seg_rect, (base_a + off) * 16, span * 16)
 
-        # Centered bold ULTRAVIS label inside the energy core
-        label_txt = (getattr(self, "_assistant_name", None) or "ULTRAVIS").upper()
-        f_sz = max(10, min(19, int(core_r * 0.27)))
-        p.setFont(_display_font(f_sz, bold=True, spacing=2.6))
-        # Subtle cyan text glow
-        glow_pen = QColor(cyan); glow_pen.setAlpha(110)
-        p.setPen(QPen(glow_pen, 1))
-        p.drawText(QRectF(cx - core_r, cy - 17, core_r * 2.0, 34), Qt.AlignmentFlag.AlignCenter, label_txt)
-        p.setPen(QPen(qcol(C.WHITE), 1))
-        p.drawText(QRectF(cx - core_r, cy - 18, core_r * 2.0, 34), Qt.AlignmentFlag.AlignCenter, label_txt)
+        # Centered bold ULTRAVIS / SPIDERVIS identity + standby break/reassemble effect
+        is_spider = bool(getattr(self, "_spider_mode", False))
+        label_txt = "SPIDERVIS" if is_spider else (getattr(self, "_assistant_name", None) or "ULTRAVIS").upper()
+        brk = float(getattr(self, "_title_break", 0.0))
+        f_sz = max(10, min(19, int(core_r * (0.25 if is_spider else 0.27))))
+        p.setFont(_display_font(f_sz, bold=True, spacing=2.4 if is_spider else 2.6))
+        fm = p.fontMetrics()
 
-        # Tiny live energy underline inside sphere
-        bar_w = core_r * (0.55 + 0.35 * amp)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(emerald if live else cyan))
-        p.drawRoundedRect(QRectF(cx - bar_w / 2.0, cy + 14.0, bar_w, 2.2), 1.1, 1.1)
+        if brk < 1.0:
+            ease = 1.0 - (1.0 - brk) ** 3
+            fade = max(0.0, 1.0 - brk ** 1.35)
+
+            # In Spidervis mode, draw the Spider-Man logo inside the non-rotating inner circle
+            # (between the SPIDERVIS name and the rotating outer rings).
+            if is_spider:
+                p.save()
+                if brk > 0.001:
+                    p.translate(cx, cy)
+                    sc = 1.0 + 0.16 * ease
+                    p.scale(sc, sc)
+                    p.rotate(math.sin(brk * math.pi) * 6.0)
+                    p.translate(-cx, -cy)
+                    p.setOpacity(fade)
+                self._draw_spider_emblem(p, cx, cy, core_r * 0.90)
+                p.restore()
+
+                if brk > 0.001:
+                    p.save()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QBrush(QColor(255, 7, 58, int(230 * fade))))
+                    for k in range(12):
+                        s_ang = k * (math.tau / 12.0) + 0.27
+                        s_dist = core_r * (0.26 + 0.72 * ease) * (0.85 + 0.25 * math.sin(k * 2.1))
+                        sx = cx + math.cos(s_ang) * s_dist
+                        sy = cy + math.sin(s_ang) * s_dist
+                        sz = max(1.2, 3.8 * (1.0 - brk * 0.6))
+                        p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                    p.restore()
+
+            # Backing band behind SPIDERVIS text so it stays crisp over the spider emblem
+            if is_spider:
+                tw = fm.horizontalAdvance(label_txt) + f_sz * 0.8
+                th = f_sz * 1.55
+                band_rect = QRectF(cx - tw * 0.5, cy - th * 0.5, tw, th)
+                p.save()
+                p.setPen(QPen(QColor(255, 7, 58, int(130 * fade)), 1.0))
+                p.setBrush(QBrush(QColor(12, 1, 4, int(195 * fade))))
+                p.drawRoundedRect(band_rect, 5.0, 5.0)
+                p.restore()
+
+            if brk <= 0.001:
+                text_rect = QRectF(cx - core_r, cy - 18, core_r * 2.0, 36)
+                if is_spider:
+                    p.setPen(QPen(QColor(255, 7, 58, 155), 1))
+                    for ox, oy in ((-1.0, 0), (1.0, 0), (0, -1.0), (0, 1.0)):
+                        p.drawText(text_rect.translated(ox, oy), Qt.AlignmentFlag.AlignCenter, label_txt)
+                    p.setPen(QPen(QColor(255, 42, 74, 255), 1))
+                    p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
+                else:
+                    glow_pen = QColor(cyan); glow_pen.setAlpha(110)
+                    p.setPen(QPen(glow_pen, 1))
+                    p.drawText(text_rect.translated(0, 1), Qt.AlignmentFlag.AlignCenter, label_txt)
+                    p.setPen(QPen(qcol(C.WHITE), 1))
+                    p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
+            else:
+                # Per-character shatter/break animation in STANDBY for BOTH ULTRAVIS & SPIDERVIS
+                char_ws = [fm.horizontalAdvance(ch) for ch in label_txt]
+                total_w = sum(char_ws)
+                mid = (len(label_txt) - 1) * 0.5
+                cur_x = cx - total_w * 0.5
+                shard_base = QColor(255, 7, 58) if is_spider else QColor(cyan)
+                for idx, (ch, cw) in enumerate(zip(label_txt, char_ws)):
+                    ch_cx = cur_x + cw * 0.5
+                    cur_x += cw
+                    rel = idx - mid
+                    seed = (idx + 1) * 2.399963
+                    ang = math.atan2(math.sin(seed * 3.7), rel * 0.55 + math.cos(seed) * 0.45)
+                    spread = core_r * (0.42 + 0.36 * abs(math.sin(seed * 1.9)))
+                    dx = math.cos(ang) * spread * ease + rel * r * 0.04 * ease
+                    dy = (math.sin(ang) * spread * 0.72 + r * 0.06) * ease
+                    rot = math.sin(seed * 2.3) * 48.0 * ease
+                    alpha = int(245 * fade)
+
+                    p.save()
+                    p.translate(ch_cx + dx, cy + dy)
+                    p.rotate(rot)
+                    if is_spider:
+                        txt_col = QColor(255, 26, 62, alpha)
+                    else:
+                        txt_col = QColor(cyan.red(), cyan.green(), cyan.blue(), alpha) if brk > 0.35 else qcol(C.WHITE, alpha)
+                    p.setPen(QPen(txt_col, 1))
+                    box_w = max(cw * 1.8, f_sz * 1.4)
+                    p.drawText(QRectF(-box_w * 0.5, -f_sz * 1.1, box_w, f_sz * 2.2),
+                               Qt.AlignmentFlag.AlignCenter, ch)
+                    p.restore()
+
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QBrush(QColor(shard_base.red(), shard_base.green(), shard_base.blue(), int(220 * fade))))
+                    for s in range(3):
+                        s_ang = seed + s * 2.1 + 0.5
+                        s_dist = spread * (0.55 + 0.35 * s) * ease
+                        sx = ch_cx + dx * 0.65 + math.cos(s_ang) * s_dist * 0.55
+                        sy = cy + dy * 0.65 + math.sin(s_ang) * s_dist * 0.55
+                        sz = max(1.0, (2.8 - s * 0.6) * (1.0 - brk * 0.65))
+                        p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Tiny live energy underline inside sphere (fades out with break)
+            bar_w = core_r * (0.55 + 0.35 * amp)
+            bar_col = QColor(255, 7, 58, int(230 * fade)) if is_spider else QColor(
+                (emerald if live else cyan).red(),
+                (emerald if live else cyan).green(),
+                (emerald if live else cyan).blue(),
+                int(230 * fade),
+            )
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(bar_col))
+            p.drawRoundedRect(QRectF(cx - bar_w / 2.0, cy + 16.0, bar_w, 2.2), 1.1, 1.1)
 
         p.restore()
 
@@ -2197,11 +2299,14 @@ class HudCanvas(QWidget):
         p.setPen(QPen(col, 1))
         p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
-        # VOICE ID VERIFIED sub-label beneath status pill
+        # VOICE ID sub-label beneath status pill
+        _v_ok = getattr(self, "_voice_verified", True)
+        _v_txt = "VOICE ID VERIFIED" if _v_ok else "OFFLINE / STANDBY — VOICE LOCKED"
+        _v_col = (C.GREEN if not self.muted else C.TEXT_DIM) if _v_ok else C.RED
         p.setFont(_mono_font(7, bold=True))
-        p.setPen(QPen(qcol(C.GREEN if not self.muted else C.TEXT_DIM, 215), 1))
-        p.drawText(QRectF(cx - 120.0, sy + 21.0, 240.0, 14.0),
-                   Qt.AlignmentFlag.AlignCenter, "VOICE ID VERIFIED")
+        p.setPen(QPen(qcol(_v_col, 215), 1))
+        p.drawText(QRectF(cx - 140.0, sy + 21.0, 280.0, 14.0),
+                   Qt.AlignmentFlag.AlignCenter, _v_txt)
 
         # ── Audio-Reactive Waveform Beneath Core ────────────────────────────
         wy = sy + 36.0
@@ -3093,20 +3198,12 @@ class CybersecurityWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = float(self.width()), float(self.height())
-        r = QRectF(1.0, 1.0, W - 2.0, H - 2.0)
-        _draw_panel_frame(p, r)
 
-        # Header
-        p.setFont(_display_font(8, bold=True, spacing=1.0))
-        p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(QRectF(10, 4, W - 70, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   "FIREWALL & INTEGRITY")
+        # Header (outer box covering & title removed; status badge kept)
         p.setFont(_mono_font(6, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
         p.drawText(QRectF(W - 76, 4, 66, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    "● ARMORED")
-        p.setPen(QPen(qcol(C.BORDER, 150), 1))
-        p.drawLine(QPointF(10, 21), QPointF(W - 10, 21))
 
         # Two crisp status rows: FIREWALL + INTEGRITY
         rows = (
@@ -3235,18 +3332,11 @@ class TacticalGlobeMapWidget(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = float(self.width()), float(self.height())
-        r = QRectF(1.0, 1.0, W - 2.0, H - 2.0)
-        _draw_panel_frame(p, r)
 
-        p.setFont(_display_font(8, bold=True, spacing=1.0))
-        p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(QRectF(10, 4, 170, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SPATIAL TRACKING")
+        # Header (outer box covering & SPATIAL TRACKING text removed; status badge kept)
         p.setFont(_mono_font(6, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
         p.drawText(QRectF(W - 96, 4, 86, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● ORBIT SYNC")
-
-        p.setPen(QPen(qcol(C.BORDER, 150), 1))
-        p.drawLine(QPointF(10, 21), QPointF(W - 10, 21))
 
         # Mini wireframe radar/globe reticle on the left
         R = 32.0
@@ -3305,6 +3395,98 @@ class CyberTerminalWidget(QWidget):
         self._timer.start(45)
         self._blink_cnt = 0
 
+        # Clickable CLEAR button in top-right corner
+        self._clear_btn = QPushButton("CLEAR", self)
+        self._clear_btn.setFixedSize(48, 16)
+        self._clear_btn.setFont(_mono_font(6, bold=True))
+        self._clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_btn.setToolTip("Clear all recent chats & terminal logs")
+        self._clear_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(0, 240, 255, 0.10); color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 3px;
+                padding: 0 4px;
+            }}
+            QPushButton:hover {{
+                background: rgba(255, 59, 92, 0.22); color: {C.RED};
+                border-color: {C.RED};
+            }}
+        """)
+        self._clear_btn.clicked.connect(self.clear_lines)
+
+        # Interactive vertical scrollbar slider for scrolling chats with mouse
+        self._vscroll = QScrollBar(Qt.Orientation.Vertical, self)
+        self._vscroll.setMinimum(0)
+        self._vscroll.setMaximum(0)
+        self._vscroll.setSingleStep(1)
+        self._vscroll.setPageStep(self._visible_rows)
+        self._vscroll.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._vscroll.setToolTip("Drag or scroll to browse chat history")
+        self._vscroll.setStyleSheet(f"""
+            QScrollBar:vertical {{
+                background: rgba(8, 18, 28, 180);
+                width: 8px;
+                margin: 0px;
+                border: 1px solid {C.BORDER};
+                border-radius: 4px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {C.PRI_DIM};
+                min-height: 18px;
+                border-radius: 3px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {C.PRI};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0px;
+                border: none;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+        """)
+        self._vscroll.valueChanged.connect(self._on_vscroll_changed)
+        self._syncing_scroll = False
+
+        self._position_controls()
+        self._sync_scrollbar()
+
+    def _on_vscroll_changed(self, value: int):
+        if self._syncing_scroll:
+            return
+        self._target_idx = float(value)
+        self._scroll_idx = float(value)
+        self.update()
+
+    def _sync_scrollbar(self):
+        if not hasattr(self, "_vscroll") or self._vscroll is None:
+            return
+        max_top = max(0, len(self._lines) - self._visible_rows)
+        self._syncing_scroll = True
+        self._vscroll.setRange(0, max_top)
+        self._vscroll.setPageStep(self._visible_rows)
+        self._vscroll.setValue(int(round(max(0.0, min(float(max_top), self._target_idx)))))
+        self._syncing_scroll = False
+
+    def _position_controls(self):
+        if hasattr(self, "_clear_btn") and self._clear_btn is not None:
+            self._clear_btn.move(max(6, self.width() - self._clear_btn.width() - 8), 2)
+        if hasattr(self, "_vscroll") and self._vscroll is not None:
+            self._vscroll.setGeometry(max(6, self.width() - 12), 23, 8, max(20, self.height() - 28))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_controls()
+
+    def clear_lines(self):
+        """Clear all recent chat/log entries from the Cyber Terminal."""
+        self._lines.clear()
+        self._scroll_idx = 0.0
+        self._target_idx = 0.0
+        self._sync_scrollbar()
+        self.update()
+
     def _tick(self):
         self._blink_cnt = (self._blink_cnt + 1) % 11
         changed = False
@@ -3324,6 +3506,7 @@ class CyberTerminalWidget(QWidget):
         max_top = max(0, len(self._lines) - self._visible_rows)
         delta = -1 if event.angleDelta().y() > 0 else 1
         self._target_idx = max(0.0, min(float(max_top), self._target_idx + delta))
+        self._sync_scrollbar()
 
     def add_line(self, text: str, col: str = C.PRI, tag: str = "SYS"):
         ts = time.strftime("%H:%M:%S")
@@ -3331,6 +3514,7 @@ class CyberTerminalWidget(QWidget):
         if len(self._lines) > 120:
             self._lines.pop(0)
         self._target_idx = float(max(0, len(self._lines) - self._visible_rows))
+        self._sync_scrollbar()
         self.update()
 
     def add_log_line(self, text: str):
@@ -3370,12 +3554,12 @@ class CyberTerminalWidget(QWidget):
         p.drawText(QRectF(8, 3, 210, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CYBER-TERMINAL")
         p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.PRI_DIM), 1))
-        p.drawText(QRectF(self.width() - 126, 3, 118, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
+        p.drawText(QRectF(self.width() - 180, 3, 118, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
         p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
 
-        clip_rect = QRectF(6, 22, self.width() - 12, self.height() - 26)
+        clip_rect = QRectF(6, 22, self.width() - 22, self.height() - 26)
         p.save()
         p.setClipRect(clip_rect)
 
@@ -3405,7 +3589,7 @@ class CyberTerminalWidget(QWidget):
             p.setFont(_mono_font(8))
             msg_col = col if col in (C.RED, C.ACC2) else C.TEXT
             p.setPen(QPen(qcol(msg_col), 1))
-            avail = max(40, int(self.width() - 134))
+            avail = max(40, int(self.width() - 146))
             fm = p.fontMetrics()
             elided = fm.elidedText(msg, Qt.TextElideMode.ElideRight, avail)
             p.drawText(QRectF(122, y, avail, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
@@ -6880,9 +7064,21 @@ class MainWindow(QMainWindow):
         self._gesture_tracker = None
         self._gesture_hud = None
         self._voice_box = None
+        self._voice_verified = not _voice_enrolled_this_pc()
+        self.hud._voice_verified = self._voice_verified
         self.on_voiceprint_updated = None
+        self.on_voice_verified = None
+        self.on_gemini_model_change = None
         QTimer.singleShot(950, self._check_voice_enrollment_on_startup)
         self._cam_stop = threading.Event()
+
+        # App-only brightness overlay (never changes whole PC brightness)
+        self._app_brightness = self._load_app_brightness()
+        self._brightness_overlay = QWidget(self)
+        self._brightness_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._brightness_overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._brightness_overlay.setGeometry(self.rect())
+        self._apply_app_brightness(self._app_brightness, save=False)
 
         self._fullscreen_news_modal = FullscreenNewsModal(self.centralWidget())
         self._fullscreen_news_modal.prev_requested.connect(self._prev_fullscreen_news)
@@ -7523,6 +7719,10 @@ class MainWindow(QMainWindow):
         # Quick drawer — reposition if open
         if hasattr(self, '_quick_drawer') and self._quick_drawer.isVisible():
             self._position_quick_drawer()
+        # App-only brightness overlay
+        if hasattr(self, '_brightness_overlay') and self._brightness_overlay is not None:
+            self._brightness_overlay.setGeometry(self.rect())
+            self._brightness_overlay.raise_()
 
     def closeEvent(self, event):
         if self._gesture_tracker:
@@ -7621,7 +7821,7 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QWidget:
         w = QWidget()
-        w.setFixedHeight(54)
+        w.setFixedHeight(62)
         w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER};")
         lay = QHBoxLayout(w)
         lay.setContentsMargins(14, 0, 14, 0)
@@ -7707,16 +7907,18 @@ class MainWindow(QMainWindow):
         lay.addStretch()
 
         # Right: Live digital clock, status pills SECURE & LINK: LIVE, and Settings Gear (⚙)
-        right_col = QVBoxLayout(); right_col.setSpacing(0)
+        right_col = QVBoxLayout()
+        right_col.setSpacing(1)
+        right_col.setContentsMargins(0, 2, 4, 2)
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(_mono_font(15, bold=True))
+        self._clock_lbl.setFont(_mono_font(22, bold=True))
         self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
-        self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         right_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(_mono_font(7, bold=True))
-        self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent; border: none;")
-        self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._date_lbl.setFont(_mono_font(10, bold=True))
+        self._date_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         right_col.addWidget(self._date_lbl)
         lay.addLayout(right_col)
 
@@ -7807,11 +8009,15 @@ class MainWindow(QMainWindow):
         detected_os = {"Windows": "WINDOWS", "Darwin": "MACOS", "Linux": "LINUX"}.get(
             _OS, (_OS or "UNKNOWN").upper()
         )
-        os_dot = QLabel(f"●  OS MODE: TACTICAL // {detected_os}")
+        os_dot = QLabel(f"●  OS MODE: {detected_os}")
         os_dot.setFont(_display_font(8, bold=True, spacing=0.9))
         os_dot.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
         os_lay.addWidget(os_dot)
         os_lay.addStretch()
+        mode_prefix = QLabel("MODE -")
+        mode_prefix.setFont(_mono_font(7, bold=True))
+        mode_prefix.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent; border: none;")
+        os_lay.addWidget(mode_prefix)
         self._mode_val_lbl = QPushButton("NORMAL")
         self._mode_val_lbl.setFont(_mono_font(7, bold=True))
         self._mode_val_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -7824,21 +8030,13 @@ class MainWindow(QMainWindow):
         os_lay.addWidget(self._mode_val_lbl)
         lay.addWidget(os_card)
 
-        # Card 2: SYSTEM LOAD & TELEMETRY (larger CPU/GPU gauges + simple RAM/NET/TEMP bars)
+        # Card 2: Telemetry gauges & bars (SYSTEM LOAD header text removed)
         tel_card = QFrame()
         tel_card.setObjectName("HudCard")
         tel_card.setStyleSheet(_CARD_QSS)
         tel_lay = QVBoxLayout(tel_card)
         tel_lay.setContentsMargins(8, 7, 8, 8)
         tel_lay.setSpacing(6)
-
-        tel_hdr = QLabel("SYSTEM LOAD")
-        tel_hdr.setFont(_display_font(9, bold=True, spacing=1.1))
-        tel_hdr.setStyleSheet(
-            f"color: {C.TEXT_MED}; background: transparent; border: none;"
-            f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 3px;"
-        )
-        tel_lay.addWidget(tel_hdr)
 
         # Larger, clearly visible CPU & GPU gauges side-by-side
         dial_row = QHBoxLayout()
@@ -7864,16 +8062,9 @@ class MainWindow(QMainWindow):
         self._proc_lbl = QLabel("PROC --"); self._proc_lbl.hide()
         self._packet_flow = NetworkPacketFlowMonitor(); self._packet_flow.hide()
 
-        # Card 3: MEDIA PLAYER & AUDIO MIXER
-        media_card = QFrame()
-        media_card.setObjectName("HudCard")
-        media_card.setStyleSheet(_CARD_QSS)
-        mc_lay = QVBoxLayout(media_card)
-        mc_lay.setContentsMargins(6, 6, 6, 6)
-        mc_lay.setSpacing(4)
+        # Card 3: MEDIA PLAYER & AUDIO MIXER (outer wrapper box removed; inner card kept)
         self._media_matrix = AudioMediaMatrixWidget()
-        mc_lay.addWidget(self._media_matrix)
-        lay.addWidget(media_card)
+        lay.addWidget(self._media_matrix)
 
         # LIVE HUD slider/toggle bar right after Media Control
         self._live_hud_dock = LiveHudDock()
@@ -8073,54 +8264,6 @@ class MainWindow(QMainWindow):
         inp_row.addWidget(send)
         right_box.addLayout(inp_row)
 
-        # Quick status pills row
-        pill_row = QHBoxLayout()
-        pill_row.setSpacing(6)
-
-        q_mic = QPushButton("● MIC: ACTIVE")
-        q_mic.setFixedHeight(26)
-        q_mic.setFont(_mono_font(7, bold=True))
-        q_mic.setCursor(Qt.CursorShape.PointingHandCursor)
-        q_mic.setStyleSheet(f"""
-            QPushButton {{
-                background: rgba(0, 230, 153, 0.12); color: {C.GREEN};
-                border: 1px solid {C.GREEN}; border-radius: 13px; padding: 0 10px;
-            }}
-            QPushButton:hover {{ background: rgba(0, 230, 153, 0.24); }}
-        """)
-        q_mic.clicked.connect(self._toggle_mute)
-        pill_row.addWidget(q_mic)
-
-        q_hk = QPushButton("HOTKEY (CTRL+B)")
-        q_hk.setFixedHeight(26)
-        q_hk.setFont(_mono_font(7, bold=True))
-        q_hk.setCursor(Qt.CursorShape.PointingHandCursor)
-        q_hk.setStyleSheet(f"""
-            QPushButton {{
-                background: rgba(0, 240, 255, 0.10); color: {C.PRI};
-                border: 1px solid {C.BORDER_B}; border-radius: 13px; padding: 0 10px;
-            }}
-            QPushButton:hover {{ background: rgba(0, 240, 255, 0.22); }}
-        """)
-        q_hk.clicked.connect(self._toggle_listening)
-        pill_row.addWidget(q_hk)
-
-        q_intr = QPushButton("■ INTERRUPT")
-        q_intr.setFixedHeight(26)
-        q_intr.setFont(_mono_font(7, bold=True))
-        q_intr.setCursor(Qt.CursorShape.PointingHandCursor)
-        q_intr.setStyleSheet(f"""
-            QPushButton {{
-                background: rgba(255, 59, 92, 0.14); color: {C.RED};
-                border: 1px solid {C.RED}; border-radius: 13px; padding: 0 10px;
-            }}
-            QPushButton:hover {{ background: rgba(255, 59, 92, 0.28); }}
-        """)
-        q_intr.clicked.connect(self._do_interrupt)
-        pill_row.addWidget(q_intr)
-        pill_row.addStretch()
-        right_box.addLayout(pill_row)
-
         lay.addLayout(right_box, stretch=2)
         w_lay.addWidget(dock)
         return wrap
@@ -8140,33 +8283,52 @@ class MainWindow(QMainWindow):
             pass
 
     def _check_voice_enrollment_on_startup(self) -> None:
-        """Open Voice Recognition Box: enroll ONCE on a new PC, otherwise prompt verification only."""
+        """Open Voice Recognition Box: enroll ONCE on a new PC, otherwise prompt Voice Test only."""
         if VoiceRecognitionBox is None:
             return
         try:
             if not _voice_enrolled_this_pc():
+                self._voice_verified = True
+                self.hud._voice_verified = True
                 self._log.append_log("SYS: No voiceprint bound to this PC — opening Voice Recognition Box.")
-                self.open_voice_recognition_box(first_run=True)
+                self.open_voice_recognition_box(first_run=True, test_only=False)
             else:
-                self._log.append_log("SYS: Say 'Hey Ultravis, verify my voice' to verify owner identity.")
-                self.open_voice_recognition_box(first_run=False)
+                self._voice_verified = False
+                self.hud._voice_verified = False
+                self.hud.update()
+                self._log.append_log("SYS: Voice memorized — complete the quick Voice Test to unlock full mode.")
+                self.open_voice_recognition_box(first_run=False, test_only=True)
         except Exception as e:
             self._log.append_log(f"ERR: Voice Recognition Box check failed: {e}")
 
-    def open_voice_recognition_box(self, first_run: bool = False) -> None:
-        """Pop up the PC-bound Voice Recognition Box dialog."""
+    def open_voice_recognition_box(self, first_run: bool = False, test_only: bool | None = None) -> None:
+        """Pop up the PC-bound Voice Recognition / Voice Test dialog."""
         if VoiceRecognitionBox is None:
             self._log.append_log("ERR: Voice Recognition Box module not available.")
             return
+        if test_only is None:
+            test_only = bool(_voice_enrolled_this_pc() and not first_run)
         if self._voice_box is not None and self._voice_box.isVisible():
             self._voice_box.raise_()
             self._voice_box.activateWindow()
             return
-        self._voice_box = VoiceRecognitionBox(self, first_run=first_run)
+        self._voice_box = VoiceRecognitionBox(self, first_run=first_run, test_only=test_only)
         self._voice_box.voiceprint_updated.connect(self._on_voiceprint_updated)
+        self._voice_box.voice_verified_changed.connect(self._on_voice_verified)
         self._voice_box.show()
         self._voice_box.raise_()
         self._voice_box.activateWindow()
+
+    def _on_voice_verified(self, verified: bool) -> None:
+        self._voice_verified = bool(verified) or not _voice_enrolled_this_pc()
+        self.hud._voice_verified = self._voice_verified
+        self.hud.update()
+        cb = getattr(self, "on_voice_verified", None)
+        if callable(cb):
+            try:
+                cb(self._voice_verified)
+            except Exception as e:
+                self._log.append_log(f"ERR: Failed to apply voice verification state: {e}")
 
     def _on_voiceprint_updated(self) -> None:
         self._log.append_log("SYS: PC-bound voiceprint updated — speaker lock refreshed.")
@@ -8233,6 +8395,15 @@ class MainWindow(QMainWindow):
         api_btn.setStyleSheet(_BTN_STYLE_PRI)
         api_btn.clicked.connect(self._open_change_api_key)
         lay.addWidget(api_btn)
+
+        model_btn = QPushButton("✦  Change Gemini Model")
+        model_btn.setFixedHeight(28)
+        model_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        model_btn.setToolTip("Switch between Google Gemini models (2.5 Flash, 3.5 Flash-Lite, Live, and more)")
+        model_btn.setStyleSheet(_BTN_STYLE_PRI)
+        model_btn.clicked.connect(self._open_change_gemini_model)
+        lay.addWidget(model_btn)
 
         fs_btn = QPushButton("⛶  FULLSCREEN  [F11]")
         fs_btn.setFixedHeight(26)
@@ -8341,8 +8512,266 @@ class MainWindow(QMainWindow):
         settings_btn.clicked.connect(self._open_plugin_settings)
         lay.addWidget(settings_btn)
 
+        # ── App-only Brightness Level control ─────────────────────────────────
+        self._brightness_btn = QPushButton("☀  Brightness Level")
+        self._brightness_btn.setFixedHeight(26)
+        self._brightness_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._brightness_btn.setCheckable(True)
+        self._brightness_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._brightness_btn.setToolTip("Adjust brightness of the ULTRAVIS app window only (not your PC)")
+        self._brightness_btn.setStyleSheet(_BTN_STYLE_PRI)
+        lay.addWidget(self._brightness_btn)
+
+        self._brightness_panel = QWidget()
+        self._brightness_panel.setStyleSheet("background: transparent;")
+        bp_lay = QHBoxLayout(self._brightness_panel)
+        bp_lay.setContentsMargins(2, 2, 2, 2)
+        bp_lay.setSpacing(6)
+        self._brightness_slider = QSlider(Qt.Orientation.Horizontal)
+        self._brightness_slider.setRange(25, 125)
+        init_br = getattr(self, "_app_brightness", self._load_app_brightness())
+        self._brightness_slider.setValue(init_br)
+        self._brightness_slider.setStyleSheet(f"""
+            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 5px; border-radius: 2px; }}
+            QSlider::handle:horizontal {{ background: {C.PRI}; width: 12px; margin: -4px 0; border-radius: 6px; }}
+            QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 2px; }}
+        """)
+        self._brightness_val_lbl = QLabel(f"{init_br}%")
+        self._brightness_val_lbl.setFixedWidth(34)
+        self._brightness_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._brightness_val_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._brightness_val_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._brightness_slider.valueChanged.connect(lambda v: self._apply_app_brightness(v, save=True))
+        bp_lay.addWidget(self._brightness_slider, stretch=1)
+        bp_lay.addWidget(self._brightness_val_lbl)
+        self._brightness_panel.hide()
+        lay.addWidget(self._brightness_panel)
+        self._brightness_btn.toggled.connect(lambda checked: (
+            self._brightness_panel.setVisible(checked),
+            self._position_quick_drawer(),
+        ))
+
         w.adjustSize()
         return w
+
+    def _load_app_brightness(self) -> int:
+        try:
+            from memory.config_manager import get_app_brightness
+            return get_app_brightness()
+        except Exception:
+            return 100
+
+    def _apply_app_brightness(self, level: int, save: bool = True) -> None:
+        """Adjust only the ULTRAVIS app window brightness via a click-through tint overlay."""
+        level = max(25, min(125, int(level)))
+        self._app_brightness = level
+        if hasattr(self, "_brightness_val_lbl") and self._brightness_val_lbl is not None:
+            self._brightness_val_lbl.setText(f"{level}%")
+        ov = getattr(self, "_brightness_overlay", None)
+        if ov is not None:
+            if level < 100:
+                alpha = int((100 - level) / 75.0 * 195)
+                ov.setStyleSheet(f"background-color: rgba(0, 0, 0, {alpha});")
+                ov.setGeometry(self.rect())
+                ov.show()
+                ov.raise_()
+            elif level > 100:
+                alpha = int((level - 100) / 25.0 * 48)
+                ov.setStyleSheet(f"background-color: rgba(255, 255, 255, {alpha});")
+                ov.setGeometry(self.rect())
+                ov.show()
+                ov.raise_()
+            else:
+                ov.hide()
+        if save:
+            try:
+                from memory.config_manager import save_app_brightness
+                save_app_brightness(level)
+            except Exception:
+                pass
+
+    def _open_change_gemini_model(self) -> None:
+        """Open a dialog inside Settings to switch between Google Gemini models."""
+        if hasattr(self, "_drawer_btn"):
+            self._drawer_btn.setChecked(False)
+        if hasattr(self, "_quick_drawer"):
+            self._quick_drawer.hide()
+
+        try:
+            from memory.config_manager import (
+                GEMINI_MODELS, get_gemini_model, save_gemini_model,
+                get_gemini_live_model, save_gemini_live_model,
+            )
+        except Exception as e:
+            self._log.append_log(f"ERR: Could not load Gemini model config: {e}")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("CHANGE GEMINI MODEL")
+        dlg.setFixedWidth(480)
+        dlg.setStyleSheet(f"""
+            QDialog {{ background: {C.BG}; border: 1px solid {C.PRI}; }}
+            QLabel {{ color: {C.TEXT}; background: transparent; }}
+            QComboBox {{
+                background: {C.DARK}; color: {C.WHITE};
+                border: 1px solid {C.BORDER_B}; border-radius: 4px;
+                padding: 5px 8px; font-family: 'Consolas', 'Courier New';
+            }}
+            QComboBox QAbstractItemView {{
+                background: {C.DARK}; color: {C.WHITE};
+                selection-background-color: {C.BORDER}; border: 1px solid {C.PRI};
+            }}
+            QPushButton {{
+                background: {C.PRI_GHO}; color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 4px;
+                padding: 6px 12px; font-weight: bold;
+            }}
+            QPushButton:hover {{ border-color: {C.PRI}; background: {C.BORDER}; }}
+        """)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        title = QLabel("✦  CHANGE GEMINI MODEL")
+        title.setFont(_display_font(12, bold=True, spacing=1.2))
+        title.setStyleSheet(f"color: {C.WHITE};")
+        lay.addWidget(title)
+
+        cur_rest = get_gemini_model()
+        cur_live = get_gemini_live_model().removeprefix("models/")
+
+        info = QLabel(
+            f"Current text/reasoning model: <b>{cur_rest}</b><br>"
+            f"Current live voice model: <b>{cur_live}</b>"
+        )
+        info.setFont(_mono_font(8))
+        info.setStyleSheet(f"color: {C.TEXT_DIM};")
+        lay.addWidget(info)
+
+        lbl = QLabel("Select or enter a Google Gemini model:")
+        lbl.setFont(_mono_font(8, bold=True))
+        lbl.setStyleSheet(f"color: {C.PRI};")
+        lay.addWidget(lbl)
+
+        combo = QComboBox()
+        combo.setEditable(True)
+        combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        seen: set[str] = set()
+        for mid, desc in GEMINI_MODELS:
+            combo.addItem(f"{mid}  —  {desc}", mid)
+            seen.add(mid)
+        if cur_rest and cur_rest not in seen:
+            combo.addItem(cur_rest, cur_rest)
+            seen.add(cur_rest)
+        # Select current REST model
+        idx = combo.findData(cur_rest)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        else:
+            combo.setCurrentText(cur_rest)
+        lay.addWidget(combo)
+
+        status_lbl = QLabel("Pick a model from the list or click 'Refresh from Google' for all models on your API key.")
+        status_lbl.setWordWrap(True)
+        status_lbl.setFont(_mono_font(7))
+        status_lbl.setStyleSheet(f"color: {C.TEXT_DIM};")
+        lay.addWidget(status_lbl)
+
+        # Thread-safe signal bridge for Google model refresh
+        class _RefreshBridge(QObject):
+            done = pyqtSignal(list)
+        bridge = _RefreshBridge(dlg)
+
+        def _on_models_loaded(models: list):
+            refresh_btn.setEnabled(True)
+            refresh_btn.setText("↻  Refresh from Google")
+            if not models:
+                status_lbl.setText("Could not fetch models from Google (check API key / internet).")
+                status_lbl.setStyleSheet(f"color: {C.RED};")
+                return
+            added = 0
+            for m in models:
+                if m not in seen:
+                    combo.addItem(m, m)
+                    seen.add(m)
+                    added += 1
+            status_lbl.setText(f"Loaded {len(models)} Gemini models from Google ({added} new added).")
+            status_lbl.setStyleSheet(f"color: {C.GREEN};")
+
+        bridge.done.connect(_on_models_loaded)
+
+        def _do_refresh():
+            refresh_btn.setEnabled(False)
+            refresh_btn.setText("Loading...")
+            status_lbl.setText("Fetching available Gemini models from Google...")
+            status_lbl.setStyleSheet(f"color: {C.PRI};")
+
+            def _worker():
+                try:
+                    from core.gemini import fetch_google_models
+                    bridge.done.emit(fetch_google_models())
+                except Exception:
+                    bridge.done.emit([])
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        btn_row = QHBoxLayout()
+        refresh_btn = QPushButton("↻  Refresh from Google")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.clicked.connect(_do_refresh)
+        btn_row.addWidget(refresh_btn)
+        btn_row.addStretch()
+
+        cancel_btn = QPushButton("CANCEL")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(dlg.reject)
+        btn_row.addWidget(cancel_btn)
+
+        save_btn = QPushButton("SAVE & APPLY")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.setStyleSheet(
+            f"background: rgba(0, 230, 153, 0.16); color: {C.GREEN}; "
+            f"border: 1px solid {C.GREEN}; border-radius: 4px; padding: 6px 14px; font-weight: bold;"
+        )
+
+        def _apply():
+            data = combo.currentData()
+            raw_txt = combo.currentText().strip()
+            # If user edited text manually and it doesn't match the combo item label, use raw text
+            if data and raw_txt.startswith(str(data)):
+                chosen = str(data).strip()
+            else:
+                chosen = raw_txt.split("—", 1)[0].strip()
+            chosen = chosen.removeprefix("models/").strip()
+            if not chosen:
+                status_lbl.setText("Please select or enter a valid Gemini model name.")
+                status_lbl.setStyleSheet(f"color: {C.RED};")
+                return
+            is_live = "live" in chosen.lower()
+            if is_live:
+                save_gemini_live_model(chosen)
+            else:
+                save_gemini_model(chosen)
+            try:
+                from core.gemini import clear_cooldowns
+                clear_cooldowns()
+            except Exception:
+                pass
+            cb = getattr(self, "on_gemini_model_change", None)
+            if callable(cb):
+                try:
+                    cb(chosen, is_live)
+                except Exception as e:
+                    self._log.append_log(f"ERR: Failed to apply Gemini model: {e}")
+            else:
+                self._log.append_log(f"SYS: Gemini model saved: {chosen}")
+            dlg.accept()
+
+        save_btn.clicked.connect(_apply)
+        btn_row.addWidget(save_btn)
+        lay.addLayout(btn_row)
+        dlg.exec()
 
     def _open_change_api_key(self) -> None:
         """Open a dialog inside Settings to replace the Gemini API key safely."""
@@ -10279,6 +10708,30 @@ class JarvisUI:
     @on_voice_change.setter
     def on_voice_change(self, cb):
         self._win.on_voice_change = cb
+
+    @property
+    def on_voiceprint_updated(self):
+        return self._win.on_voiceprint_updated
+
+    @on_voiceprint_updated.setter
+    def on_voiceprint_updated(self, cb):
+        self._win.on_voiceprint_updated = cb
+
+    @property
+    def on_voice_verified(self):
+        return self._win.on_voice_verified
+
+    @on_voice_verified.setter
+    def on_voice_verified(self, cb):
+        self._win.on_voice_verified = cb
+
+    @property
+    def on_gemini_model_change(self):
+        return self._win.on_gemini_model_change
+
+    @on_gemini_model_change.setter
+    def on_gemini_model_change(self, cb):
+        self._win.on_gemini_model_change = cb
 
     @property
     def on_audio_device_change(self):

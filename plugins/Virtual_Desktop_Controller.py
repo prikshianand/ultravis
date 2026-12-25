@@ -25,11 +25,10 @@ from pathlib import Path
 PLUGIN = {
     "name": "virtual_desktop_controller",
     "description": (
-        "Switch Windows virtual desktops or launch applications invisibly on a "
-        "specified desktop. Use switch with desktop_number (for "
-        "example 2) or desktop_name (for example Work). Use list to see named "
-        "desktops detected by Windows. Use set_alias to save a spoken name for a "
-        "desktop number."
+        "Switch Windows virtual desktops (e.g. 'desktop 2', 'standard desktop', 'gaming desktop') "
+        "OR switch focus to an open desktop app window (e.g. 'Discord', 'WhatsApp', 'GitHub Desktop'). "
+        "Use switch with desktop_number or desktop_name. Use list to see named desktops detected by Windows. "
+        "Use set_alias to save a spoken name for a desktop number."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -67,8 +66,9 @@ VK_CONTROL = 0x11
 VK_LWIN = 0x5B
 VK_LEFT = 0x25
 VK_RIGHT = 0x27
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
-MAX_DESKTOPS_TO_REWIND = 32
+MAX_DESKTOPS_TO_REWIND = 12
 ALIASES_FILE = Path(__file__).with_name("virtual_desktop_aliases.json")
 VDA_DLL = Path(__file__).with_name("VirtualDesktopAccessor.dll")
 
@@ -95,21 +95,25 @@ APP_ALIASES = {
 }
 
 
-def _key_event(key, key_up=False):
-    """Send one old-style virtual-key event; available on supported Windows versions."""
-    ctypes.windll.user32.keybd_event(key, 0, KEYEVENTF_KEYUP if key_up else 0, 0)
+def _key_event(key, key_up=False, extended=False):
+    """Send one virtual-key event; arrow & Win keys need KEYEVENTF_EXTENDEDKEY on Windows 11."""
+    flags = (KEYEVENTF_EXTENDEDKEY if extended else 0) | (KEYEVENTF_KEYUP if key_up else 0)
+    ctypes.windll.user32.keybd_event(key, 0, flags, 0)
 
 
 def _desktop_shortcut(direction):
     """Send Win+Ctrl+Left or Win+Ctrl+Right exactly as a user would."""
     arrow = VK_LEFT if direction == "left" else VK_RIGHT
+    _key_event(VK_LWIN, extended=True)
     _key_event(VK_CONTROL)
-    _key_event(VK_LWIN)
-    _key_event(arrow)
-    _key_event(arrow, True)
-    _key_event(VK_LWIN, True)
-    _key_event(VK_CONTROL, True)
-    time.sleep(0.045)
+    time.sleep(0.015)
+    _key_event(arrow, extended=True)
+    time.sleep(0.02)
+    _key_event(arrow, key_up=True, extended=True)
+    time.sleep(0.015)
+    _key_event(VK_CONTROL, key_up=True)
+    _key_event(VK_LWIN, key_up=True, extended=True)
+    time.sleep(0.18)
 
 
 def _load_aliases():
@@ -149,20 +153,55 @@ def _helper_desktop_names():
         return {}
 
 
-def _windows_desktop_names():
-    """Return named desktops in their registry order, when Windows exposes them.
+def _windows_desktop_order():
+    """Return active virtual desktop GUID strings in exact Windows 10/11 order."""
+    import uuid
+    root = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root) as key:
+            raw, _ = winreg.QueryValueEx(key, "VirtualDesktopIDs")
+        if isinstance(raw, (bytes, bytearray)) and len(raw) >= 16:
+            return [
+                "{" + str(uuid.UUID(bytes_le=bytes(raw[i:i + 16]))).upper() + "}"
+                for i in range(0, len(raw) - (len(raw) % 16), 16)
+            ]
+    except OSError:
+        pass
+    return []
 
-    Windows 10/11 store DesktopName under each virtual-desktop GUID.  Some builds
-    omit entries for unnamed desktops, so this is intentionally supplemented by
-    manually saved aliases.
+
+def _windows_desktop_names():
+    """Return active named desktops in their exact Windows 10/11 order.
+
+    Windows 11 stores the display name under `Name` (older builds used `DesktopName`),
+    and the active desktop order is stored as 16-byte GUIDs in `VirtualDesktopIDs`.
     """
     helper_names = _helper_desktop_names()
     if helper_names:
         return helper_names
     try:
-        import winreg
         root = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops\Desktops"
         names = {}
+        order = _windows_desktop_order()
+        if order:
+            for idx, guid in enumerate(order, start=1):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{root}\\{guid}") as desktop_key:
+                        name = ""
+                        for val_name in ("Name", "DesktopName"):
+                            try:
+                                v, _ = winreg.QueryValueEx(desktop_key, val_name)
+                                if str(v).strip():
+                                    name = str(v).strip()
+                                    break
+                            except OSError:
+                                continue
+                    if name:
+                        names[name.casefold()] = idx
+                except OSError:
+                    continue
+            return names
+
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root) as desktops_key:
             index = 0
             while True:
@@ -173,17 +212,76 @@ def _windows_desktop_names():
                     break
                 try:
                     with winreg.OpenKey(desktops_key, guid) as desktop_key:
-                        name, _ = winreg.QueryValueEx(desktop_key, "DesktopName")
-                    if str(name).strip():
-                        # The registry records IDs, but Windows orders these by
-                        # creation order on current Windows releases. Explicit
-                        # aliases below take priority if a system differs.
-                        names[str(name).strip().casefold()] = index
+                        name = ""
+                        for val_name in ("Name", "DesktopName"):
+                            try:
+                                v, _ = winreg.QueryValueEx(desktop_key, val_name)
+                                if str(v).strip():
+                                    name = str(v).strip()
+                                    break
+                            except OSError:
+                                continue
+                    if name:
+                        names[name.casefold()] = index
                 except OSError:
                     pass
         return names
     except (ImportError, OSError):
         return {}
+
+
+def _focus_window_by_name(name):
+    """Bring an open desktop app window matching `name` (e.g. Discord, WhatsApp, GitHub Desktop) to the front."""
+    needle = str(name or "").strip().casefold()
+    if not needle:
+        return None
+    alias_tokens = {
+        "discord": ("discord",),
+        "whatsapp": ("whatsapp",),
+        "github desktop": ("github desktop", "github"),
+        "github": ("github desktop", "github"),
+        "spotify": ("spotify",),
+        "chrome": ("google chrome", "chrome"),
+        "edge": ("microsoft edge", "edge"),
+        "vscode": ("visual studio code",),
+        "vs code": ("visual studio code",),
+    }
+    tokens = alias_tokens.get(needle, (needle,))
+    user32 = ctypes.windll.user32
+    SW_RESTORE = 9
+
+    matches = []
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def visit(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or user32.GetParent(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        tcf = title.casefold()
+        if any(tok in tcf for tok in tokens):
+            matches.append((int(hwnd), title))
+        return True
+
+    user32.EnumWindows(callback_type(visit), 0)
+    if not matches:
+        return None
+
+    hwnd, title = matches[0]
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        # Allow SetForegroundWindow reliably from a background thread
+        user32.keybd_event(0x12, 0, 0, 0)  # Alt down
+        user32.SetForegroundWindow(hwnd)
+        user32.keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0)  # Alt up
+        return title
+    except Exception:
+        return None
 
 
 def _parse_number(value):
@@ -207,9 +305,15 @@ def _resolve_target(params):
     aliases = _load_aliases()
     if key in aliases:
         return aliases[key], None
+    for a_name, a_num in aliases.items():
+        if key in a_name or a_name in key:
+            return a_num, None
     windows_names = _windows_desktop_names()
     if key in windows_names:
         return windows_names[key], None
+    for d_name, d_num in windows_names.items():
+        if key in d_name or d_name in key:
+            return d_num, None
     return None, f"No desktop named '{requested_name}' was found. Use action 'list' or save it with set_alias."
 
 
@@ -432,6 +536,11 @@ def run(parameters=None, **kwargs):
 
         number, error = _resolve_target(params)
         if error:
+            requested_name = str(params.get("desktop_name") or params.get("app") or "").strip()
+            if requested_name:
+                focused = _focus_window_by_name(requested_name)
+                if focused:
+                    return f"Switched to '{focused}'."
             return error
         _switch_to(number)
         return f"Switched to desktop {number}."

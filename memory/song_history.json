@@ -1,61 +1,5 @@
 [
   {
-    "title": "Kaali Hoodie",
-    "artist": "Sidhu Moose Wala",
-    "album": "Kaali Hoodie",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:33:05"
-  },
-  {
-    "title": "Mast Magan",
-    "artist": "Arijit Singh",
-    "album": "2 States",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:33:12"
-  },
-  {
-    "title": "Suno- Na Sangemarmar (From \"Youngistaan)",
-    "artist": "Arijit Singh",
-    "album": "Love Dose Arijit Singh",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:37:52"
-  },
-  {
-    "title": "Janam Janam",
-    "artist": "Pritam",
-    "album": "Dilwale (Original Motion Picture Soundtrack)",
-    "source": "Spotify",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:38:05"
-  },
-  {
-    "title": "Phir Mohabbat",
-    "artist": "Mohammed Irfan",
-    "album": "Murder 2",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:43:01"
-  },
-  {
-    "title": "Darkhaast",
-    "artist": "Mithoon",
-    "album": "Shivaay",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:48:32"
-  },
-  {
-    "title": "Teri Meri Kahaani",
-    "artist": "Palak Muchhal",
-    "album": "Best Of Palak Muchhal",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:48:57"
-  },
-  {
     "title": "Blue Eyes",
     "artist": "Yo Yo Honey Singh",
     "album": "Blue Eyes",
@@ -398,5 +342,61 @@
     "source": "SPOTIFY",
     "status": "PAUSED",
     "timestamp": "2026-12-25 14:45:24"
+  },
+  {
+    "title": "Kaali Hoodie",
+    "artist": "Sidhu Moose Wala",
+    "album": "Kaali Hoodie",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 15:41:22"
+  },
+  {
+    "title": "Hum Mar Jayenge",
+    "artist": "Tulsi Kumar",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 16:17:01"
+  },
+  {
+    "title": "Aasan Nahin Yahan",
+    "artist": "Arijit Singh",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 16:17:05"
+  },
+  {
+    "title": "Milne Hai Mujhse Aayi",
+    "artist": "Arijit Singh",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 16:17:13"
+  },
+  {
+    "title": "Zinda",
+    "artist": "Shankar-Ehsaan-Loy",
+    "album": "Bhaag Milkha Bhaag (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 16:20:42"
+  },
+  {
+    "title": "KAALI HOODY",
+    "artist": "DAKU",
+    "album": "DAKU 2X26",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 17:18:11"
+  },
+  {
+    "title": "Tera Mera Rishta (new version)",
+    "artist": "Harshuu Official",
+    "album": "Tera Mera Rishta (new version)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 17:19:25"
   }
 ]

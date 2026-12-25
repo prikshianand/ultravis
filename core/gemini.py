@@ -250,14 +250,63 @@ def is_gone_error(err: str) -> bool:
             or "permission" in low or "403" in err)
 
 
+def clear_cooldowns() -> None:
+    """Clear all model cooldowns after the user manually changes Gemini model."""
+    with _cool_lock:
+        _cooldown.clear()
+
+
+def _preferred_rest_model() -> str:
+    """Read the user's selected non-live Gemini model from config."""
+    try:
+        from memory.config_manager import get_gemini_model
+        m = str(get_gemini_model() or "").strip().removeprefix("models/")
+        if m and "live" not in m.lower():
+            return m
+    except Exception:
+        pass
+    return ""
+
+
+def _preferred_live_model() -> str:
+    """Read the user's selected Live Gemini model from config."""
+    try:
+        from memory.config_manager import get_gemini_live_model
+        m = str(get_gemini_live_model() or "").strip()
+        if m:
+            return m if m.startswith("models/") else f"models/{m}"
+    except Exception:
+        pass
+    return ""
+
+
+def fetch_google_models(key: str = "") -> list[str]:
+    """Fetch Gemini model names currently available to this API key from Google."""
+    resolved_key = key or api_key()
+    if not resolved_key:
+        return []
+    try:
+        cl = client(timeout_ms=DEFAULT_TIMEOUT_MS, key=resolved_key)
+        names: list[str] = []
+        for mdl in cl.models.list():
+            name = str(getattr(mdl, "name", "") or "").removeprefix("models/")
+            if name and name.startswith("gemini-"):
+                names.append(name)
+        return sorted(set(names))
+    except Exception as e:
+        print(f"[Gemini] Could not list models from Google: {e}")
+        return []
+
+
 def live_model() -> str:
-    """The Live model to open the conversation with: the first rung that is not
-    resting. If every one is resting the ladder is used from the top anyway —
-    refusing to connect at all is never the better answer."""
-    for m in LIVE_MODELS:
+    """The Live model to open the conversation with: honors the user's saved
+    Live model selection first, then falls back through LIVE_MODELS."""
+    pref = _preferred_live_model()
+    candidates = ([pref] + [m for m in LIVE_MODELS if m != pref]) if pref else list(LIVE_MODELS)
+    for m in candidates:
         if not _cooling(m):
             return m
-    return LIVE_MODELS[0]
+    return candidates[0]
 
 
 def note_live_failure(model: str, err: str) -> bool:
@@ -476,6 +525,10 @@ def call(contents, tier: str = FAST, config=None,
     ladder = _LADDERS.get(tier)
     if ladder is None:
         ladder = (tier,) + tuple(m for m in _LADDERS[SMART] if m != tier)
+    else:
+        pref = _preferred_rest_model()
+        if pref and pref not in (LIVE,):
+            ladder = (pref,) + tuple(m for m in ladder if m != pref)
 
     resolved_key = key or api_key()
     if not resolved_key:

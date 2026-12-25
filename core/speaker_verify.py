@@ -88,12 +88,12 @@ _migrate_legacy_voiceprint()
 
 SAMPLE_RATE = 16000
 DEFAULT_THRESHOLD_RESEMBLYZER = 0.72
-DEFAULT_THRESHOLD_SPECTRAL = 0.80
+DEFAULT_THRESHOLD_SPECTRAL = 0.75
 DEFAULT_THRESHOLD = DEFAULT_THRESHOLD_SPECTRAL
-DEFAULT_GRACE_SECONDS = 5.0    # short grace window so bystanders standing nearby stay blocked
-MIN_WINDOW_SECONDS = 1.0       # minimum speech buffered before scoring
+DEFAULT_GRACE_SECONDS = 8.0    # grace window after verified owner speech
+MIN_WINDOW_SECONDS = 0.75      # minimum speech buffered before scoring
 WINDOW_SECONDS = 1.8           # rolling window scored by verifier
-SPEECH_RMS_MIN = 0.012         # skip silence frames (float32 scale)
+SPEECH_RMS_MIN = 0.0025        # low floor so distant speech (1-4 m) is captured
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -326,9 +326,10 @@ def _strip_silence(wav: np.ndarray, sr: int, frame_ms: int = 25, rms_floor: floa
     n_frames = wav.size // win
     trimmed = wav[: n_frames * win].reshape(n_frames, win)
     rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
-    # Adaptive floor: keep frames above both fixed floor and 35% of median active level
+    # Adaptive floor: keep frames above both fixed floor and 18% of active level
+    # so softer syllables from a distance are preserved.
     peak = float(np.percentile(rms, 90)) if rms.size else 0.0
-    thresh = max(rms_floor, peak * 0.22)
+    thresh = max(rms_floor, peak * 0.18)
     mask = rms >= thresh
     if not np.any(mask):
         return np.zeros(0, dtype=np.float32)
@@ -546,7 +547,7 @@ def verify_sample(
 
     emb = extract_embedding(audio, sr=sr, engine=engine)
     if emb is None:
-        return False, 0.0, "No clear speech detected — speak closer to the mic."
+        return False, 0.0, "No clear speech detected — please speak up slightly and try again."
     if emb.shape != vp.shape:
         return False, 0.0, "Voiceprint format mismatch — please re-enroll."
 
@@ -600,6 +601,22 @@ class SpeakerVerifier:
         self._verified_until = 0.0
         self._last_score = 0.0
         self._last_check_t = 0.0
+        self._session_verified = False
+
+    def mark_verified(self, verified: bool = True, score: float = 1.0) -> None:
+        """Manually update verification state after an interactive Voice Test."""
+        self._session_verified = bool(verified)
+        self._last_score = float(score) if verified else 0.0
+        if verified:
+            self._verified_until = time.monotonic() + self.grace_seconds
+            self._emit_status("verified", self._last_score)
+        else:
+            self._verified_until = 0.0
+            self._emit_status("rejected", 0.0)
+
+    @property
+    def session_verified(self) -> bool:
+        return self._session_verified
 
     @property
     def active(self) -> bool:
@@ -721,6 +738,7 @@ class SpeakerVerifier:
         max_samples = int(self.sample_rate * WINDOW_SECONDS)
         min_samples = int(self.sample_rate * MIN_WINDOW_SECONDS)
         buf = np.zeros(0, dtype=np.float32)
+        noise_floor = SPEECH_RMS_MIN * 0.5  # tracks ambient room noise
 
         while not self._stop.is_set():
             try:
@@ -732,7 +750,11 @@ class SpeakerVerifier:
 
             f = _to_float32_mono(item)
             rms = float(np.sqrt(np.mean(f * f))) if f.size else 0.0
-            if rms < SPEECH_RMS_MIN:
+            speech_gate = max(SPEECH_RMS_MIN, noise_floor * 2.0)
+            if rms < speech_gate:
+                # Slowly adapt ambient noise floor so steady fan/AC hum is ignored
+                # while quiet distant speech above the room floor still passes.
+                noise_floor = min(0.015, max(0.0005, noise_floor * 0.92 + rms * 0.08))
                 continue
 
             buf = np.concatenate((buf, f))

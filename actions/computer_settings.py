@@ -891,6 +891,20 @@ def computer_settings(
         scroll_down(int(value or 500))
         return "Scrolled down."
 
+    if action == "close_app":
+        target = str(value or params.get("app_name", "") or "").strip()
+        if not target and description:
+            dl = description.lower()
+            for prefix in ("close the ", "close ", "quit ", "exit ", "kill ", "shut down ", "stop "):
+                if dl.startswith(prefix):
+                    target = description[len(prefix):].strip()
+                    break
+        if target and target.lower() not in ("this", "it", "app", "this app", "current", "current app", "window", "this window"):
+            from actions.close_app import close_app_by_name
+            return close_app_by_name(target)
+        # Never blindly press Alt+F4 when the user meant a specific app
+        return "Which app should I close? Call close_app(app_name=...) so I don't close your active tab or window."
+
     func = ACTION_MAP.get(action)
     if not func:
         return _suggest(raw_action or description)
@@ -932,7 +946,7 @@ def computer_settings(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_settings",
-    "description": "Controls the computer: volume, brightness, window management, keyboard shortcuts, typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. Use for ANY single computer control command. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool.",
+    "description": "Controls the computer: volume, brightness, window management, keyboard shortcuts, typing text on screen, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. For closing a named app (like 'close Spotify'), ALWAYS use the `close_app` tool or pass `value='<app_name>'` so the active tab/window is never closed by mistake. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
@@ -974,7 +988,7 @@ TOOL = {
             },
             "value": {
                 "type": "STRING",
-                "description": "Optional value: volume level 0-100, text to type, key name, etc."
+                "description": "Optional value: volume level 0-100, text to type, key name, or app name for close_app."
             }
         },
         "required": []

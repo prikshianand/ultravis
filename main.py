@@ -123,7 +123,7 @@ CHUNK_SIZE          = 1024
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
 # the bars still move for a quiet talker — language- and device-independent.
-_LEVEL_FLOOR = 60.0
+_LEVEL_FLOOR = 40.0
 _LEVEL_FULL  = 2600.0
 
 
@@ -140,6 +140,54 @@ def _pcm_level(samples) -> float:
     if rms <= _LEVEL_FLOOR:
         return 0.0
     return min(1.0, (rms - _LEVEL_FLOOR) / (_LEVEL_FULL - _LEVEL_FLOOR))
+
+
+class _FarFieldAGC:
+    """Lightweight automatic gain control for far-field microphone capture.
+
+    Boosts quiet/distant speech smoothly toward a healthy level for Gemini Live
+    VAD and wake-word detection while leaving pure room silence unamplified and
+    preventing clipping on loud close-up speech.
+    """
+
+    def __init__(
+        self,
+        target_rms: float = 2400.0,
+        noise_gate: float = 75.0,
+        max_gain: float = 6.0,
+        attack: float = 0.35,
+        release: float = 0.08,
+    ) -> None:
+        self._target_rms = float(target_rms)
+        self._noise_gate = float(noise_gate)
+        self._max_gain = float(max_gain)
+        self._attack = float(attack)
+        self._release = float(release)
+        self._gain = 1.0
+
+    def process(self, indata: np.ndarray) -> np.ndarray:
+        try:
+            x = np.asarray(indata, dtype=np.float32)
+            if x.size == 0:
+                return indata
+            rms = float(np.sqrt(np.mean(x * x)))
+            if rms <= self._noise_gate:
+                # Quiet room noise — gently relax gain back to unity
+                self._gain = max(1.0, self._gain + (1.0 - self._gain) * 0.10)
+                return indata
+            desired = min(self._max_gain, max(1.0, self._target_rms / max(rms, 1.0)))
+            rate = self._attack if desired < self._gain else self._release
+            self._gain += (desired - self._gain) * rate
+            if self._gain <= 1.01:
+                return indata
+            boosted = x * self._gain
+            # Soft-limit peaks so loud bursts never harshly clip
+            peak = float(np.max(np.abs(boosted)))
+            if peak > 32767.0:
+                boosted = boosted * (32767.0 / peak)
+            return np.clip(boosted, -32767.0, 32767.0).astype(np.int16)
+        except Exception:
+            return indata
 
 
 # ── Viseme extraction ─────────────────────────────────────────────────────────
@@ -643,6 +691,7 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        self._mic_agc              = _FarFieldAGC()
         # Mark LV: voice barge-in (interrupt by speaking over the assistant)
         self._barge_in_enabled     = get_voice_barge_in_enabled()
         self._barge_hits           = 0
@@ -650,6 +699,7 @@ class JarvisLive:
         # Automatically activates whenever a voiceprint bound to THIS PC exists,
         # so on another PC the old owner's voiceprint is never used.
         self._speaker_verifier: SpeakerVerifier | None = None
+        self._voice_verified: bool = not is_enrolled_for_this_pc()
         if get_voice_verify_enabled() or is_enrolled_for_this_pc():
             sv = SpeakerVerifier(
                 sample_rate=SEND_SAMPLE_RATE,
@@ -672,10 +722,12 @@ class JarvisLive:
         self.ui.on_push_to_talk   = self.set_push_to_talk
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_voiceprint_updated = self._reload_speaker_verifier
+        self.ui.on_voice_verified     = self._on_voice_verified
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
+        self.ui.on_gemini_model_change = self._on_gemini_model_change
         self.ui.on_audio_device_change = self._on_audio_device_change
         self.ui.on_listening_toggle = self._ui_listening_toggle
         self.ui.on_mode_toggle      = self._ui_mode_toggle
@@ -799,6 +851,15 @@ class JarvisLive:
         here until listening is enabled again, releasing the OS microphone.
         """
         enabled = bool(enabled)
+        if enabled and is_enrolled_for_this_pc() and not self._voice_verified:
+            self.ui.write_log(
+                "SYS: Offline / Standby mode — Voice ID not verified. Click VOICE ID to run your voice test."
+            )
+            self._listening = False
+            self._listen_gate.clear()
+            self.ui.set_listening_enabled(False)
+            self._show_idle_state()
+            return False
         if enabled == self._listening:
             return self._listening
         self._listening = enabled
@@ -837,11 +898,20 @@ class JarvisLive:
     def set_spider_mode(self, enabled: bool, reason: str = "command", reconnect: bool = True) -> bool:
         """Switch between Normal Mode (ULTRAVIS, coding disabled) and Spider Mode (SPIDERVIS, neon red, coding unlocked)."""
         enabled = bool(enabled)
+        voice_locked = is_enrolled_for_this_pc() and not self._voice_verified
         if enabled == self._spider_mode:
             self.ui.set_spider_mode(enabled)
+            if voice_locked:
+                self.set_listening(False, reason="voice not verified (offline/standby)")
             return self._spider_mode
         self._spider_mode = enabled
         self.ui.set_spider_mode(enabled)
+        if voice_locked:
+            self.set_listening(False, reason="voice not verified (offline/standby)")
+            self.ui.write_log(
+                f"SYS: {'SPIDERVIS' if enabled else 'ULTRAVIS'} in OFFLINE / STANDBY mode — Voice ID not verified."
+            )
+            return self._spider_mode
         self.ui.write_log(
             f"SYS: {'SPIDER MODE enabled (SPIDERVIS — neon red, coding unlocked)' if enabled else 'NORMAL MODE enabled (ULTRAVIS — coding locked)'} — {reason}."
         )
@@ -1050,6 +1120,11 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
+        if is_enrolled_for_this_pc() and not self._voice_verified:
+            self.ui.write_log(
+                "SYS: Offline / Standby mode — voice test did not match. Click VOICE ID to verify."
+            )
+            return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Jarvis" or the WAKE NOW button.
@@ -1117,6 +1192,34 @@ class JarvisLive:
             self.ui.set_state("SPEAKING")
         else:
             self._show_idle_state()
+
+    def _on_voice_verified(self, verified: bool) -> None:
+        """Gate full Ultravis & Spidervis functionality on owner Voice ID verification."""
+        self._voice_verified = bool(verified) or not is_enrolled_for_this_pc()
+        if self._speaker_verifier is not None:
+            try:
+                self._speaker_verifier.mark_verified(self._voice_verified)
+            except Exception:
+                pass
+        if self._voice_verified:
+            self.ui.write_log("SYS: Voice ID verified — full Ultravis & Spidervis mode unlocked.")
+        else:
+            self.set_listening(False, reason="voice mismatch — offline/standby only")
+            self.ui.write_log(
+                "WARN: Voice did not match — Ultravis & Spidervis restricted to OFFLINE / STANDBY mode only."
+            )
+
+    def _on_gemini_model_change(self, model_id: str, is_live: bool = False):
+        """Clear cooldowns and reconnect live session when the user changes Gemini model."""
+        try:
+            _gemini.clear_cooldowns()
+        except Exception:
+            pass
+        if is_live:
+            self.ui.write_log(f"SYS: Switched Live Gemini model to '{model_id}' — reconnecting...")
+            self.request_reconnect(keep_context=True, reason="gemini model change")
+        else:
+            self.ui.write_log(f"SYS: Default Gemini model set to '{model_id}'.")
 
     def _reload_speaker_verifier(self) -> None:
         """Hot-reload PC-bound speaker verifier right after Voice Recognition Box enrollment."""
@@ -1209,6 +1312,11 @@ class JarvisLive:
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
+        if is_enrolled_for_this_pc() and not self._voice_verified:
+            self.ui.write_log(
+                "SYS: Offline / Standby mode — voice test did not match. Click VOICE ID to verify."
+            )
+            return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
@@ -1238,12 +1346,21 @@ class JarvisLive:
         mem_str    = format_memory_for_prompt(memory)
         sys_prompt = _load_system_prompt()
 
-        now      = datetime.now()
+        now      = datetime.now().astimezone()
+        tz_name  = now.tzname() or "Local Time"
+        _off     = now.utcoffset()
+        if _off is not None:
+            _tmin = int(_off.total_seconds() // 60)
+            _sign = "+" if _tmin >= 0 else "-"
+            _hh, _mm = divmod(abs(_tmin), 60)
+            utc_str = f"UTC{_sign}{_hh:02d}:{_mm:02d}"
+        else:
+            utc_str = "UTC"
         time_str = now.strftime("%A, %B %d, %Y — %I:%M %p")
         time_ctx = (
             f"[CURRENT DATE & TIME]\n"
-            f"Right now it is: {time_str}\n"
-            f"Use this to calculate exact times for reminders.\n\n"
+            f"Session started at local time: {time_str} ({tz_name}, {utc_str})\n"
+            f"ALWAYS call the `get_current_time` tool whenever the user asks for the current time or date so your answer is exact for this PC's country and timezone (never guess or reuse the startup timestamp).\n\n"
         )
 
         # Identity injection — overrides any hardcoded name in prompt.txt
@@ -1656,7 +1773,7 @@ class JarvisLive:
             if self._wake_enabled and not self._awake:
                 det = self._wake_detector
                 if det is not None:
-                    det.feed(indata)
+                    det.feed(self._mic_agc.process(indata))
                 return
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
@@ -1715,12 +1832,15 @@ class JarvisLive:
             # ── Mark LV: Speaker verification (voice-only gate) ─────────────
             # Non-blocking check: when enabled and enrolled, only audio from
             # the enrolled voice (or within its grace window) reaches Gemini.
+            if is_enrolled_for_this_pc() and not self._voice_verified:
+                return
             if self._speaker_verifier is not None:
                 if not self._speaker_verifier.allows(indata):
                     return
 
             if not self.ui.muted and not self._phone_active:
-                data = indata.tobytes()
+                boosted = self._mic_agc.process(indata)
+                data = boosted.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,
                     {"data": data, "mime_type": "audio/pcm"}
@@ -1729,7 +1849,7 @@ class JarvisLive:
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
                 try:
-                    self.ui.set_audio_level(_pcm_level(indata))
+                    self.ui.set_audio_level(_pcm_level(boosted))
                 except Exception:
                     pass
 
