@@ -1,157 +1,5 @@
 [
   {
-    "title": "Blue Eyes",
-    "artist": "Yo Yo Honey Singh",
-    "album": "Blue Eyes",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:49:09"
-  },
-  {
-    "title": "Sooraj Dooba Hain",
-    "artist": "Amaal Mallik",
-    "album": "Roy",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:49:20"
-  },
-  {
-    "title": "Ishq Mubarak (From \"Tum Bin 2\")",
-    "artist": "Arijit Singh",
-    "album": "2016 Shining Star - Arijit Singh",
-    "source": "Spotify",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:49:36"
-  },
-  {
-    "title": "Zaroorat",
-    "artist": "Mustafa Zahid",
-    "album": "Ek Villain",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:49:48"
-  },
-  {
-    "title": "Mann Mera",
-    "artist": "Gajendra Verma",
-    "album": "Table No. 21 (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:50:07"
-  },
-  {
-    "title": "Aasan Nahin Yahan",
-    "artist": "Arijit Singh",
-    "album": "Aashiqui 2",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 19:58:55"
-  },
-  {
-    "title": "Tera Mera Rishta - Original Version",
-    "artist": "Pritam",
-    "album": "Awarapan (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:02:30"
-  },
-  {
-    "title": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
-    "artist": "Mithoon",
-    "album": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:03:01"
-  },
-  {
-    "title": "Tujhe Sochta Hoon",
-    "artist": "Pritam",
-    "album": "Jannat 2 (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:09:08"
-  },
-  {
-    "title": "Chale Aana (From \"De De Pyaar De\")",
-    "artist": "Amaal Mallik",
-    "album": "Chale Aana (From \"De De Pyaar De\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:09:11"
-  },
-  {
-    "title": "Shri Krishna Govind Hare Murari",
-    "artist": "Jubin Nautiyal",
-    "album": "Shri Krishna Govind Hare Murari",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:14:42"
-  },
-  {
-    "title": "Barbaad (From \"Saiyaara\")",
-    "artist": "The Rish",
-    "album": "Barbaad (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:17:13"
-  },
-  {
-    "title": "Mafia Style",
-    "artist": "Sidhu Moose Wala",
-    "album": "Mafia Style",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:17:21"
-  },
-  {
-    "title": "Barbaad (From \"Saiyaara\")",
-    "artist": "The Rish",
-    "album": "Barbaad (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-21 20:20:19"
-  },
-  {
-    "title": "ChatGPT Tapti Homerun 20Sec Punjabi HD",
-    "artist": "ChatGPT",
-    "album": "",
-    "source": "EDGE",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 20:03:08"
-  },
-  {
-    "title": "Barbaad (From \"Saiyaara\")",
-    "artist": "The Rish",
-    "album": "Barbaad (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-22 20:35:12"
-  },
-  {
-    "title": "new Renault Duster strong hybrid E-Tech 160 : power comes from inside",
-    "artist": "Renault India",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:16:12"
-  },
-  {
-    "title": "Accident हो जाएगा? अगर मैं चलती Car में Handbrake लगा दूँ तो ? MUST WATCH !!",
-    "artist": "Arun Panwar",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:16:32"
-  },
-  {
-    "title": "festive plans are better when there’s room for everyone and everything.",
-    "artist": "Renault India",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:22:26"
-  },
-  {
     "title": "Accident हो जाएगा? अगर मैं चलती Car में Handbrake लगा दूँ तो ? MUST WATCH !!",
     "artist": "Arun Panwar",
     "album": "",
@@ -398,5 +246,157 @@
     "source": "SPOTIFY",
     "status": "PLAYING",
     "timestamp": "2026-12-25 17:19:25"
+  },
+  {
+    "title": "Ram Siya Ram (From \"Adipurush\")",
+    "artist": "Sachet-Parampara",
+    "album": "Ram Siya Ram (From \"Adipurush\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 19:06:19"
+  },
+  {
+    "title": "Mere Ghar Ram Aaye Hain",
+    "artist": "Jubin Nautiyal",
+    "album": "Mere Ghar Ram Aaye Hain",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 19:06:25"
+  },
+  {
+    "title": "Achutam Keshvam",
+    "artist": "Manisha Saini",
+    "album": "Achutam Keshvam",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 19:11:18"
+  },
+  {
+    "title": "Namo Namo",
+    "artist": "Amit Trivedi",
+    "album": "Kedarnath (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 19:15:32"
+  },
+  {
+    "title": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
+    "artist": "Mithoon",
+    "album": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-25 21:35:11"
+  },
+  {
+    "title": "LISTEN NOW",
+    "artist": "Vidyasagar",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 21:43:22"
+  },
+  {
+    "title": "Zara Sa",
+    "artist": "Pritam",
+    "album": "Jannat (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 21:44:22"
+  },
+  {
+    "title": "Jaan Se Guzarte Hain",
+    "artist": "Shashwat Sachdev",
+    "album": "Dhurandhar The Revenge",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 21:49:33"
+  },
+  {
+    "title": "Chahun Main Ya Naa (From \"Aashiqui 2\")",
+    "artist": "Palak Muchhal",
+    "album": "Best Of Palak Muchhal",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 21:56:02"
+  },
+  {
+    "title": "Phir Bhi Tumko Chaahunga",
+    "artist": "Mithoon",
+    "album": "Yaadon Ka Safar",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:01:07"
+  },
+  {
+    "title": "Pal",
+    "artist": "Javed-Mohsin",
+    "album": "Pal",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:10:14"
+  },
+  {
+    "title": "LISTEN NOW",
+    "artist": "Shashwat Sachdev",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:14:21"
+  },
+  {
+    "title": "Bulleya",
+    "artist": "Pritam",
+    "album": "Ae Dil Hai Mushkil (Original Motion Picture Soundtrack) [Deluxe Edition]",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:15:13"
+  },
+  {
+    "title": "Galliyan",
+    "artist": "Ankit Tiwari",
+    "album": "Ek Villain",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:21:48"
+  },
+  {
+    "title": "LISTEN NOW",
+    "artist": "Desi Waves",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:27:29"
+  },
+  {
+    "title": "Gehra Hua",
+    "artist": "Shashwat Sachdev",
+    "album": "Dhurandhar",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 22:28:28"
+  },
+  {
+    "title": "HP OmniBook 5 AI PC Powered by Intel® Core™ 5 Series 3 processor",
+    "artist": "HP India",
+    "album": "",
+    "source": "EDGE",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 23:09:05"
+  },
+  {
+    "title": "Who is Tony Stark in Avengers Doomsday?",
+    "artist": "ComicVerse",
+    "album": "",
+    "source": "EDGE",
+    "status": "PLAYING",
+    "timestamp": "2026-12-25 23:09:15"
+  },
+  {
+    "title": "Gehra Hua",
+    "artist": "Shashwat Sachdev",
+    "album": "Dhurandhar",
+    "source": "SPOTIFY",
+    "status": "PAUSED",
+    "timestamp": "2026-12-26 09:07:03"
   }
 ]

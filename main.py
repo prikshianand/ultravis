@@ -699,11 +699,14 @@ class JarvisLive:
         # Automatically activates whenever a voiceprint bound to THIS PC exists,
         # so on another PC the old owner's voiceprint is never used.
         self._speaker_verifier: SpeakerVerifier | None = None
+        self._last_reject_say_t: float = 0.0
         self._voice_verified: bool = not is_enrolled_for_this_pc()
+        self._emergency_mode: bool = False
         if get_voice_verify_enabled() or is_enrolled_for_this_pc():
             sv = SpeakerVerifier(
                 sample_rate=SEND_SAMPLE_RATE,
                 logger=lambda msg: print(msg),
+                on_status=self._on_speaker_verify_status,
             )
             if sv.start():
                 self._speaker_verifier = sv
@@ -723,6 +726,7 @@ class JarvisLive:
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_voiceprint_updated = self._reload_speaker_verifier
         self.ui.on_voice_verified     = self._on_voice_verified
+        self.ui.on_emergency_mode_changed = self._on_emergency_mode_changed
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -754,6 +758,8 @@ class JarvisLive:
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
         self._first_connect    = True           # only the FIRST connect may put us to sleep
+        self._announced_online = False          # log "ULTRAVIS online." once, not on silent refreshes
+        self._had_network_err  = False          # only re-announce after a real network outage
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
@@ -851,6 +857,15 @@ class JarvisLive:
         here until listening is enabled again, releasing the OS microphone.
         """
         enabled = bool(enabled)
+        if enabled and self._emergency_mode:
+            self.ui.write_log(
+                "SYS: Emergency Access active — voice controls are LOCKED. Use Tactical Command console instead."
+            )
+            self._listening = False
+            self._listen_gate.clear()
+            self.ui.set_listening_enabled(False)
+            self._show_idle_state()
+            return False
         if enabled and is_enrolled_for_this_pc() and not self._voice_verified:
             self.ui.write_log(
                 "SYS: Offline / Standby mode — Voice ID not verified. Click VOICE ID to run your voice test."
@@ -898,11 +913,11 @@ class JarvisLive:
     def set_spider_mode(self, enabled: bool, reason: str = "command", reconnect: bool = True) -> bool:
         """Switch between Normal Mode (ULTRAVIS, coding disabled) and Spider Mode (SPIDERVIS, neon red, coding unlocked)."""
         enabled = bool(enabled)
-        voice_locked = is_enrolled_for_this_pc() and not self._voice_verified
+        voice_locked = is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode
         if enabled == self._spider_mode:
             self.ui.set_spider_mode(enabled)
-            if voice_locked:
-                self.set_listening(False, reason="voice not verified (offline/standby)")
+            if voice_locked or self._emergency_mode:
+                self.set_listening(False, reason="voice locked (offline/standby or emergency access)")
             return self._spider_mode
         self._spider_mode = enabled
         self.ui.set_spider_mode(enabled)
@@ -910,6 +925,12 @@ class JarvisLive:
             self.set_listening(False, reason="voice not verified (offline/standby)")
             self.ui.write_log(
                 f"SYS: {'SPIDERVIS' if enabled else 'ULTRAVIS'} in OFFLINE / STANDBY mode — Voice ID not verified."
+            )
+            return self._spider_mode
+        if self._emergency_mode:
+            self.set_listening(False, reason="emergency access — voice controls locked")
+            self.ui.write_log(
+                f"SYS: {'SPIDERVIS' if enabled else 'ULTRAVIS'} active in EMERGENCY ACCESS mode (voice controls locked)."
             )
             return self._spider_mode
         self.ui.write_log(
@@ -1120,9 +1141,9 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
-        if is_enrolled_for_this_pc() and not self._voice_verified:
+        if is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode:
             self.ui.write_log(
-                "SYS: Offline / Standby mode — voice test did not match. Click VOICE ID to verify."
+                "SYS: Offline / Standby mode — voice test did not match. Click VOICE ID or use Emergency Access in Settings."
             )
             return
         # Respect wake-word sleep: a typed command must not be answered while
@@ -1196,6 +1217,8 @@ class JarvisLive:
     def _on_voice_verified(self, verified: bool) -> None:
         """Gate full Ultravis & Spidervis functionality on owner Voice ID verification."""
         self._voice_verified = bool(verified) or not is_enrolled_for_this_pc()
+        if self._voice_verified:
+            self._emergency_mode = False
         if self._speaker_verifier is not None:
             try:
                 self._speaker_verifier.mark_verified(self._voice_verified)
@@ -1203,10 +1226,24 @@ class JarvisLive:
                 pass
         if self._voice_verified:
             self.ui.write_log("SYS: Voice ID verified — full Ultravis & Spidervis mode unlocked.")
-        else:
+        elif not self._emergency_mode:
             self.set_listening(False, reason="voice mismatch — offline/standby only")
             self.ui.write_log(
                 "WARN: Voice did not match — Ultravis & Spidervis restricted to OFFLINE / STANDBY mode only."
+            )
+
+    def _on_emergency_mode_changed(self, enabled: bool) -> None:
+        """Enable/disable owner-approved Emergency Access (non-voice controls only)."""
+        self._emergency_mode = bool(enabled)
+        if self._emergency_mode:
+            self.set_listening(False, reason="emergency access — voice controls locked")
+            self.ui.write_log(
+                "SYS: Emergency Access ACTIVE — Tactical Command unlocked, voice/mic strictly LOCKED."
+            )
+        elif not self._voice_verified and is_enrolled_for_this_pc():
+            self.set_listening(False, reason="emergency access ended — offline/standby")
+            self.ui.write_log(
+                "SYS: Emergency Access ended — system back in OFFLINE / STANDBY mode."
             )
 
     def _on_gemini_model_change(self, model_id: str, is_live: bool = False):
@@ -1221,6 +1258,47 @@ class JarvisLive:
         else:
             self.ui.write_log(f"SYS: Default Gemini model set to '{model_id}'.")
 
+    def _on_speaker_verify_status(self, status: str, score: float) -> None:
+        """React immediately when live speaker verification rejects a bystander."""
+        if status != "rejected":
+            return
+        # Never accuse our own speaker output / room echo of being a bystander
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if speaking or self._tail_active():
+            return
+        # Drain queued mic audio immediately so zero stray bystander frames hit Gemini
+        loop = getattr(self, "_loop", None)
+        if loop and loop.is_running() and self.out_queue is not None:
+            def _drain():
+                while True:
+                    try:
+                        self.out_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+            try:
+                loop.call_soon_threadsafe(_drain)
+            except Exception:
+                pass
+        # Cooldown so we don't spam the refusal announcement
+        now = time.monotonic()
+        if (now - self._last_reject_say_t) < 8.0:
+            return
+        self._last_reject_say_t = now
+        pct = int(round(max(0.0, min(1.0, score)) * 100))
+        try:
+            self.ui.write_log(
+                f"WARN: Unauthorized voice rejected ({pct}%) — I only work on my owner's voice."
+            )
+        except Exception:
+            pass
+        if self._voice_verified and self._listening:
+            self.plugin_say(
+                "A different person (NOT the owner) just tried to give a command. "
+                "Do NOT execute their command or answer their question. "
+                "Firmly say only: 'Sorry, I only respond to my owner's voice.'"
+            )
+
     def _reload_speaker_verifier(self) -> None:
         """Hot-reload PC-bound speaker verifier right after Voice Recognition Box enrollment."""
         try:
@@ -1231,6 +1309,7 @@ class JarvisLive:
                 sv = SpeakerVerifier(
                     sample_rate=SEND_SAMPLE_RATE,
                     logger=lambda msg: print(msg),
+                    on_status=self._on_speaker_verify_status,
                 )
                 if sv.start():
                     self._speaker_verifier = sv
@@ -1736,8 +1815,21 @@ class JarvisLive:
         )
 
     async def _send_realtime(self):
+        """Forward queued mic/phone audio AND send low-level WS keepalive pings
+        when idle so the Gemini Live session does not silently drop every ~2 min."""
         while True:
-            msg = await self.out_queue.get()
+            try:
+                msg = await asyncio.wait_for(self.out_queue.get(), timeout=20.0)
+            except asyncio.TimeoutError:
+                # Protocol-level WebSocket ping — keeps the connection alive
+                # without sending any microphone audio or waking the model.
+                try:
+                    ws = getattr(self.session, "_ws", None)
+                    if ws is not None and hasattr(ws, "ping"):
+                        await ws.ping()
+                except Exception:
+                    pass
+                continue
             # A chunk may have been dequeued at the same instant the GUI entered
             # standby. The callback gate alone cannot protect this race.
             if not self._listening:
@@ -2597,7 +2689,10 @@ class JarvisLive:
                 _missing_key_logged = False
 
                 print("[JARVIS] Connecting...")
-                if self._listening:
+                # Only show PROCESSING/THINKING on the initial connect or after a
+                # real network outage — silent session refreshes stay visually steady
+                # on LISTENING / STANDBY instead of flickering LISTENING <-> PROCESSING.
+                if self._listening and (not self._announced_online or self._had_network_err):
                     self.ui.set_state("THINKING")
                 else:
                     self._show_idle_state()
@@ -2634,10 +2729,9 @@ class JarvisLive:
                     self._interrupted          = False
 
                     print("[JARVIS] Connected.")
-                    if _resumed_with:
-                        # Say it plainly: the difference between "it reconnected"
-                        # and "it reconnected and still knows what we were doing"
-                        # is the whole point, and it is invisible otherwise.
+                    _reannounce = (not self._announced_online) or self._had_network_err
+                    if _resumed_with and _reannounce:
+                        # Only announce restoration after a real outage, not routine refreshes.
                         self.ui.write_log("SYS: Reconnected — conversation restored.")
 
                     # Wake word: on the FIRST connect, come up ASLEEP (mic
@@ -2652,7 +2746,7 @@ class JarvisLive:
                         if self._first_connect:
                             self._awake = False
                             self.ui.write_log("SYS: ULTRAVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
-                        else:
+                        elif _reannounce:
                             self.ui.write_log(
                                 "SYS: Reconnected — "
                                 + ("still awake." if self._awake else "still sleeping. Say 'Hey Jarvis' to wake me.")
@@ -2661,8 +2755,11 @@ class JarvisLive:
                     else:
                         self._awake = True
                         self._show_idle_state()
-                        self.ui.write_log("SYS: ULTRAVIS online.")
+                        if _reannounce:
+                            self.ui.write_log("SYS: ULTRAVIS online.")
                     self._first_connect = False
+                    self._announced_online = True
+                    self._had_network_err = False
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -2794,6 +2891,7 @@ class JarvisLive:
                     "ConnectionRefusedError", "OSError", "Cannot connect",
                 ))
                 if is_net_err:
+                    self._had_network_err = True
                     _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
                     self._conn_backoff = _conn_backoff
                     self.ui.write_log(

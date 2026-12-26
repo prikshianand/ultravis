@@ -328,10 +328,13 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         image_bytes = buf.getvalue()
 
         prompt = (
-            f"This is a screenshot of a {w}×{h} pixel screen. "
-            f"Locate the UI element described as: '{description}'. "
-            f"Reply with ONLY the center coordinates as: x,y "
-            f"If the element is not visible, reply: NOT_FOUND"
+            "You are a precise UI element locator for universal desktop mouse automation across ALL applications "
+            "(browsers, File Explorer, Spotify, Discord, WhatsApp, VS Code, Notepad, Office, Settings, games, taskbar, desktop icons, etc.). "
+            f"Locate the exact center of the element described as: '{description}'. "
+            "For numbered items, lists, rows, cards, icons, or grids, count left-to-right, top-to-bottom starting from 1. "
+            "Reply with ONLY normalized coordinates in the range 0 to 1000 as: x,y "
+            "(where 0,0 is top-left and 1000,1000 is bottom-right). "
+            "If the element is not visible, reply: NOT_FOUND"
         )
 
         from core import gemini
@@ -348,7 +351,10 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
         match = re.search(r"(\d+)\s*,\s*(\d+)", text)
         if match:
-            return int(match.group(1)), int(match.group(2))
+            nx, ny = int(match.group(1)), int(match.group(2))
+            if 0 <= nx <= 1000 and 0 <= ny <= 1000:
+                return int(round(nx * w / 1000.0)), int(round(ny * h / 1000.0))
+            return max(0, min(w - 1, nx)), max(0, min(h - 1, ny))
 
     except Exception as e:
         print(f"[ComputerControl] ⚠️ screen_find failed: {e}")
@@ -470,13 +476,44 @@ def computer_control(
             coords = _screen_find(params.get("description", ""))
             return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
 
-        if action == "screen_click":
+        if action == "screen_double_click":
             desc   = params.get("description", "")
             coords = _screen_find(desc)
             if coords:
-                time.sleep(0.2)
-                _click(x=coords[0], y=coords[1])
-                return f"Clicked '{desc}' at {coords}"
+                _move(coords[0], coords[1], duration=0.2)
+                time.sleep(0.1)
+                _click(x=coords[0], y=coords[1], button="left", clicks=2)
+                return f"Double-clicked '{desc}' at {coords}"
+            return f"Element not found on screen: '{desc}'"
+
+        if action == "screen_right_click":
+            desc   = params.get("description", "")
+            coords = _screen_find(desc)
+            if coords:
+                _move(coords[0], coords[1], duration=0.2)
+                time.sleep(0.1)
+                _click(x=coords[0], y=coords[1], button="right", clicks=1)
+                return f"Right-clicked '{desc}' at {coords}"
+            return f"Element not found on screen: '{desc}'"
+
+        if action == "screen_click":
+            desc   = params.get("description", "")
+            button = params.get("button", "left")
+            clicks = int(params.get("clicks", 1))
+            coords = _screen_find(desc)
+            if coords:
+                _move(coords[0], coords[1], duration=0.2)
+                time.sleep(0.1)
+                _click(x=coords[0], y=coords[1], button=button, clicks=clicks)
+                return f"Clicked '{desc}' at {coords} [{button}, ×{clicks}]"
+            return f"Element not found on screen: '{desc}'"
+
+        if action == "screen_move":
+            desc   = params.get("description", "")
+            coords = _screen_find(desc)
+            if coords:
+                _move(coords[0], coords[1], duration=0.25)
+                return f"Moved mouse to '{desc}' at {coords}"
             return f"Element not found on screen: '{desc}'"
 
         if action == "wait":
@@ -516,13 +553,25 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_control",
-    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen.",
+    "description": (
+        "Universal desktop mouse, keyboard, and screen control for ALL applications on this PC "
+        "(browsers, File Explorer, desktop icons, taskbar, Settings, Spotify, Discord, WhatsApp, "
+        "VS Code, Office, Notepad, media players, games, and any other window). "
+        "Use for: clicking, double-clicking, right-clicking, hovering/moving the mouse, dragging, "
+        "scrolling, typing, hotkeys, pressing keys, focusing windows, screenshots, and locating "
+        "or interacting with ANY visible element on screen by description using vision."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+                "description": (
+                    "screen_click | screen_double_click | screen_right_click | screen_move | screen_find | "
+                    "click | double_click | right_click | move | drag | scroll | type | smart_type | "
+                    "hotkey | press | copy | paste | screenshot | wait | clear_field | focus_window | "
+                    "random_data | user_data"
+                )
             },
             "text": {
                 "type": "STRING",
@@ -535,6 +584,30 @@ TOOL = {
             "y": {
                 "type": "INTEGER",
                 "description": "Y coordinate"
+            },
+            "x1": {
+                "type": "INTEGER",
+                "description": "Start X coordinate for drag"
+            },
+            "y1": {
+                "type": "INTEGER",
+                "description": "Start Y coordinate for drag"
+            },
+            "x2": {
+                "type": "INTEGER",
+                "description": "End X coordinate for drag"
+            },
+            "y2": {
+                "type": "INTEGER",
+                "description": "End Y coordinate for drag"
+            },
+            "button": {
+                "type": "STRING",
+                "description": "Mouse button: left | right (default: left)"
+            },
+            "clicks": {
+                "type": "INTEGER",
+                "description": "Number of clicks for screen_click (default: 1)"
             },
             "keys": {
                 "type": "STRING",

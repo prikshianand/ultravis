@@ -90,21 +90,21 @@ SAMPLE_RATE = 16000
 DEFAULT_THRESHOLD_RESEMBLYZER = 0.72
 DEFAULT_THRESHOLD_SPECTRAL = 0.75
 DEFAULT_THRESHOLD = DEFAULT_THRESHOLD_SPECTRAL
-DEFAULT_GRACE_SECONDS = 8.0    # grace window after verified owner speech
+DEFAULT_GRACE_SECONDS = 1.6    # tight single-utterance window; instantly relocks on mismatch
 MIN_WINDOW_SECONDS = 0.75      # minimum speech buffered before scoring
 WINDOW_SECONDS = 1.8           # rolling window scored by verifier
 SPEECH_RMS_MIN = 0.0025        # low floor so distant speech (1-4 m) is captured
+# Spectral MFCC pitch-delta guard (indices 60:62 hold normalized median/mean F0)
+PITCH_DIFF_MAX = 0.050
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Machine Fingerprint & Profile Helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def get_machine_id() -> str:
-    """Return a stable SHA-256 fingerprint unique to this PC."""
-    parts: list[str] = [platform.system(), platform.machine()]
+def _raw_os_machine_guid() -> str:
+    """Return the persistent OS-level machine GUID if available."""
     raw_guid = ""
-
     if platform.system() == "Windows":
         try:
             import winreg
@@ -127,14 +127,41 @@ def get_machine_id() -> str:
                         break
             except Exception:
                 pass
+    return raw_guid
 
+
+def get_machine_id() -> str:
+    """Return a stable SHA-256 fingerprint unique to this PC.
+
+    Uses the persistent OS MachineGuid (never changes on reboot, Wi-Fi/VPN
+    toggle, or adapter order). Falls back to `uuid.getnode()` only when no
+    OS-level machine GUID is available.
+    """
+    parts: list[str] = [platform.system(), platform.machine()]
+    raw_guid = _raw_os_machine_guid()
     if raw_guid:
         parts.append(raw_guid)
-    parts.append(str(uuid.getnode()))
+    else:
+        parts.append(str(uuid.getnode()))
     parts.append(str(os.environ.get("COMPUTERNAME") or platform.node() or ""))
 
     digest = hashlib.sha256("|".join(parts).encode("utf-8", errors="ignore")).hexdigest()
     return digest
+
+
+def _legacy_machine_id() -> str:
+    """Previous machine ID formula that always mixed in `uuid.getnode()`.
+
+    Used only to migrate an already-enrolled voice profile on this PC to the
+    stable ID without asking the user to re-record samples.
+    """
+    parts: list[str] = [platform.system(), platform.machine()]
+    raw_guid = _raw_os_machine_guid()
+    if raw_guid:
+        parts.append(raw_guid)
+    parts.append(str(uuid.getnode()))
+    parts.append(str(os.environ.get("COMPUTERNAME") or platform.node() or ""))
+    return hashlib.sha256("|".join(parts).encode("utf-8", errors="ignore")).hexdigest()
 
 
 def short_machine_id() -> str:
@@ -166,7 +193,7 @@ def load_voice_profile(profile_path: Path = VOICE_PROFILE_PATH) -> dict | None:
     try:
         if not profile_path.is_file():
             return None
-        data = json.loads(profile_path.read_text(encoding="utf-8"))
+        data = json.loads(profile_path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else None
     except Exception:
         return None
@@ -215,7 +242,19 @@ def is_enrolled_for_this_pc(
     profile = load_voice_profile(profile_path)
     if not profile:
         return False
-    return str(profile.get("machine_id", "")) == get_machine_id()
+    stored_id = str(profile.get("machine_id", ""))
+    stable_id = get_machine_id()
+    if stored_id == stable_id:
+        return True
+    # Seamless migration for profiles created with the older MAC-dependent hash
+    if stored_id and stored_id == _legacy_machine_id():
+        try:
+            profile["machine_id"] = stable_id
+            profile_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        return True
+    return False
 
 
 def clear_voiceprint(
@@ -525,6 +564,41 @@ def enroll_from_samples(
     return avg, profile
 
 
+def score_embedding(
+    emb: np.ndarray,
+    voiceprint: np.ndarray,
+    threshold: float,
+    engine: str = "spectral_mfcc",
+) -> tuple[bool, float, str]:
+    """Compare a candidate embedding against the owner's voiceprint.
+
+    For `spectral_mfcc` (68-dim), combines:
+      1. Overall cosine similarity >= threshold
+      2. Vocal-tract MFCC-mean cosine similarity (indices 0:20)
+      3. Pitch (F0) consistency guard (indices 60:61) to reject different-pitch
+         speakers (e.g., male vs. female / adult vs. child) even if spectral
+         shape happens to overlap.
+    Returns (matched, score, reason).
+    """
+    score = cosine_similarity(emb, voiceprint)
+    if score < threshold:
+        return False, score, "similarity below threshold"
+
+    if engine == "spectral_mfcc" and emb.shape[0] >= 64 and voiceprint.shape[0] >= 64:
+        mfcc_sim = cosine_similarity(emb[:20], voiceprint[:20])
+        mfcc_min = max(0.68, threshold - 0.03)
+        if mfcc_sim < mfcc_min:
+            return False, min(score, mfcc_sim), f"vocal-tract mismatch ({mfcc_sim:.2f} < {mfcc_min:.2f})"
+
+        ref_p0 = float(voiceprint[60])
+        cand_p0 = float(emb[60])
+        # Check pitch difference only when voiced pitch energy is present
+        if (abs(ref_p0) > 0.005 or abs(cand_p0) > 0.005) and abs(cand_p0 - ref_p0) > PITCH_DIFF_MAX:
+            return False, min(score, max(0.0, threshold - 0.10)), "pitch mismatch"
+
+    return True, score, "matched"
+
+
 def verify_sample(
     audio: np.ndarray,
     sr: int = SAMPLE_RATE,
@@ -551,12 +625,11 @@ def verify_sample(
     if emb.shape != vp.shape:
         return False, 0.0, "Voiceprint format mismatch — please re-enroll."
 
-    score = cosine_similarity(emb, vp)
-    matched = score >= threshold
+    matched, score, reason = score_embedding(emb, vp, threshold, engine=engine)
     pct = int(round(max(0.0, min(1.0, score)) * 100))
     if matched:
         return True, score, f"VERIFIED ({pct}%) — Welcome, {profile.get('owner_name', 'Owner')}!"
-    return False, score, f"REJECTED ({pct}%) — Voice does not match enrolled owner."
+    return False, score, f"REJECTED ({pct}%) — Voice does not match enrolled owner ({reason})."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -604,14 +677,18 @@ class SpeakerVerifier:
         self._session_verified = False
 
     def mark_verified(self, verified: bool = True, score: float = 1.0) -> None:
-        """Manually update verification state after an interactive Voice Test."""
+        """Manually update session verification state after an interactive Voice Test.
+
+        NOTE: Does NOT open a blind pass-through grace window — live microphone
+        audio is still verified continuously against the owner's voiceprint so a
+        bystander speaking right after the Voice Test is immediately rejected.
+        """
         self._session_verified = bool(verified)
         self._last_score = float(score) if verified else 0.0
+        self._verified_until = 0.0
         if verified:
-            self._verified_until = time.monotonic() + self.grace_seconds
-            self._emit_status("verified", self._last_score)
+            self._emit_status("locked", 0.0)
         else:
-            self._verified_until = 0.0
             self._emit_status("rejected", 0.0)
 
     @property
@@ -739,6 +816,7 @@ class SpeakerVerifier:
         min_samples = int(self.sample_rate * MIN_WINDOW_SECONDS)
         buf = np.zeros(0, dtype=np.float32)
         noise_floor = SPEECH_RMS_MIN * 0.5  # tracks ambient room noise
+        reject_streak = 0
 
         while not self._stop.is_set():
             try:
@@ -755,6 +833,9 @@ class SpeakerVerifier:
                 # Slowly adapt ambient noise floor so steady fan/AC hum is ignored
                 # while quiet distant speech above the room floor still passes.
                 noise_floor = min(0.015, max(0.0005, noise_floor * 0.92 + rms * 0.08))
+                # Silence clears the transient reject streak so room noise never
+                # builds up into a false "bystander" announcement.
+                reject_streak = 0
                 continue
 
             buf = np.concatenate((buf, f))
@@ -775,17 +856,44 @@ class SpeakerVerifier:
                 )
                 if emb is None or emb.shape != self._voiceprint.shape:
                     continue
-                score = cosine_similarity(emb, self._voiceprint)
+                matched, score, reason = score_embedding(
+                    emb,
+                    self._voiceprint,
+                    self.threshold,
+                    engine=self._engine,
+                )
                 self._last_score = score
-                if score >= self.threshold:
+                if matched:
+                    reject_streak = 0
                     was_locked = now >= self._verified_until
                     self._verified_until = now + self.grace_seconds
                     if was_locked:
                         self._log(f"[VOICE-ID] Verified '{self._owner_name}' (score={score:.2f}) — unlocked.")
                     self._emit_status("verified", score)
                 else:
-                    if now >= self._verified_until:
-                        self._log(f"[VOICE-ID] Rejected bystander voice (score={score:.2f} < {self.threshold:.2f}).")
+                    # IMMEDIATELY re-lock and clear buffer — never let a bystander
+                    # ride the tail of the owner's grace window.
+                    self._verified_until = 0.0
+                    buf_rms = float(np.sqrt(np.mean(buf * buf))) if buf.size else 0.0
+                    has_voiced_pitch = True
+                    if self._engine == "spectral_mfcc" and emb.shape[0] >= 64:
+                        has_voiced_pitch = (abs(float(emb[60])) > 0.004) or (float(emb[62]) > 0.008)
+                    is_real_speech = (
+                        buf_rms >= max(0.008, noise_floor * 3.0)
+                        and has_voiced_pitch
+                    )
+                    buf = np.zeros(0, dtype=np.float32)
+                    if not is_real_speech:
+                        # Quiet room noise / fan / click — keep locked silently
+                        # without announcing "I only respond to my owner's voice."
+                        reject_streak = 0
+                        continue
+                    reject_streak += 1
+                    self._log(
+                        f"[VOICE-ID] Rejected bystander voice (score={score:.2f} < {self.threshold:.2f}, {reason}, streak={reject_streak})."
+                    )
+                    if reject_streak >= 2:
+                        reject_streak = 0
                         self._emit_status("rejected", score)
             except Exception as e:
                 self._log(f"[VOICE-ID] Scoring error: {e}")

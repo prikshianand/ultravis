@@ -71,6 +71,25 @@ except Exception:
     VoiceRecognitionBox = None
     _voice_enrolled_this_pc = lambda: True
 
+try:
+    from core.emergency_access import (
+        emergency_manager as _emergency_manager,
+        is_password_configured as _emergency_pw_configured,
+    )
+    from core.emergency_dialogs import (
+        ChangePasswordDialog,
+        ChangePhoneDialog,
+        EmergencyAccessDialog,
+        EmergencySetupDialog,
+    )
+except Exception:
+    _emergency_manager = None
+    _emergency_pw_configured = lambda: True
+    ChangePasswordDialog = None
+    ChangePhoneDialog = None
+    EmergencyAccessDialog = None
+    EmergencySetupDialog = None
+
 
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -2301,8 +2320,16 @@ class HudCanvas(QWidget):
 
         # VOICE ID sub-label beneath status pill
         _v_ok = getattr(self, "_voice_verified", True)
-        _v_txt = "VOICE ID VERIFIED" if _v_ok else "OFFLINE / STANDBY — VOICE LOCKED"
-        _v_col = (C.GREEN if not self.muted else C.TEXT_DIM) if _v_ok else C.RED
+        _em_ok = getattr(self, "_emergency_mode", False)
+        if _v_ok:
+            _v_txt = "VOICE ID VERIFIED"
+            _v_col = C.GREEN if not self.muted else C.TEXT_DIM
+        elif _em_ok:
+            _v_txt = "EMERGENCY ACCESS — VOICE LOCKED"
+            _v_col = C.AMBER
+        else:
+            _v_txt = "OFFLINE / STANDBY — VOICE LOCKED"
+            _v_col = C.RED
         p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(_v_col, 215), 1))
         p.drawText(QRectF(cx - 140.0, sy + 21.0, 280.0, 14.0),
@@ -7066,10 +7093,15 @@ class MainWindow(QMainWindow):
         self._voice_box = None
         self._voice_verified = not _voice_enrolled_this_pc()
         self.hud._voice_verified = self._voice_verified
+        self._emergency_mode = False
+        self.hud._emergency_mode = False
+        self._emergency_setup_dlg = None
         self.on_voiceprint_updated = None
         self.on_voice_verified = None
+        self.on_emergency_mode_changed = None
         self.on_gemini_model_change = None
         QTimer.singleShot(950, self._check_voice_enrollment_on_startup)
+        QTimer.singleShot(1450, self._check_emergency_setup_on_startup)
         self._cam_stop = threading.Event()
 
         # App-only brightness overlay (never changes whole PC brightness)
@@ -8322,6 +8354,12 @@ class MainWindow(QMainWindow):
     def _on_voice_verified(self, verified: bool) -> None:
         self._voice_verified = bool(verified) or not _voice_enrolled_this_pc()
         self.hud._voice_verified = self._voice_verified
+        if self._voice_verified:
+            self._emergency_mode = False
+            self.hud._emergency_mode = False
+            if _emergency_manager is not None:
+                _emergency_manager.deactivate()
+                _emergency_manager.clear_lockout_by_owner()
         self.hud.update()
         cb = getattr(self, "on_voice_verified", None)
         if callable(cb):
@@ -8329,6 +8367,98 @@ class MainWindow(QMainWindow):
                 cb(self._voice_verified)
             except Exception as e:
                 self._log.append_log(f"ERR: Failed to apply voice verification state: {e}")
+
+    def _check_emergency_setup_on_startup(self) -> None:
+        """Pop up Emergency Password setup ONLY ONCE if no password has been saved yet."""
+        if EmergencySetupDialog is None:
+            return
+        try:
+            if not _emergency_pw_configured():
+                self._log.append_log("SYS: First-time setup — set your Emergency Access password and phone number.")
+                dlg = EmergencySetupDialog(self)
+                dlg.setup_completed.connect(
+                    lambda: self._log.append_log("SYS: Emergency password memorized — will not prompt again.")
+                )
+                self._emergency_setup_dlg = dlg
+                dlg.show()
+                dlg.raise_()
+                dlg.activateWindow()
+        except Exception as e:
+            self._log.append_log(f"ERR: Emergency setup check failed: {e}")
+
+    def _set_emergency_mode(self, enabled: bool) -> None:
+        self._emergency_mode = bool(enabled)
+        self.hud._emergency_mode = self._emergency_mode
+        self.hud.update()
+        cb = getattr(self, "on_emergency_mode_changed", None)
+        if callable(cb):
+            try:
+                cb(self._emergency_mode)
+            except Exception as e:
+                self._log.append_log(f"ERR: Failed to apply emergency mode state: {e}")
+
+    def _open_emergency_access(self) -> None:
+        """Open Emergency Access dialog (password -> WhatsApp confirmation -> non-voice mode)."""
+        if hasattr(self, "_drawer_btn"):
+            self._drawer_btn.setChecked(False)
+        if hasattr(self, "_quick_drawer"):
+            self._quick_drawer.hide()
+        if EmergencyAccessDialog is None:
+            self._log.append_log("ERR: Emergency Access module unavailable.")
+            return
+        if not _emergency_pw_configured() and EmergencySetupDialog is not None:
+            setup = EmergencySetupDialog(self)
+            if setup.exec() != QDialog.DialogCode.Accepted:
+                return
+        dlg = EmergencyAccessDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._set_emergency_mode(True)
+            self._log.append_log(
+                "SYS: Emergency Access APPROVED by owner — Tactical Command active, VOICE CONTROLS LOCKED."
+            )
+            if hasattr(self, "_cyber_terminal"):
+                self._cyber_terminal.add_line("Emergency Access ACTIVE (voice locked)", C.AMBER, "SEC")
+        else:
+            if not (_emergency_manager and _emergency_manager.is_emergency_active):
+                self._set_emergency_mode(False)
+
+    def _open_change_password(self) -> None:
+        """Open Change Password dialog (requires earlier password first)."""
+        if hasattr(self, "_drawer_btn"):
+            self._drawer_btn.setChecked(False)
+        if hasattr(self, "_quick_drawer"):
+            self._quick_drawer.hide()
+        if ChangePasswordDialog is None:
+            self._log.append_log("ERR: Change Password module unavailable.")
+            return
+        if not _emergency_pw_configured() and EmergencySetupDialog is not None:
+            setup = EmergencySetupDialog(self)
+            setup.exec()
+            return
+        dlg = ChangePasswordDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._log.append_log("SYS: Emergency password updated.")
+            if hasattr(self, "_cyber_terminal"):
+                self._cyber_terminal.add_line("Emergency password updated", C.GREEN, "SEC")
+
+    def _open_change_phone(self) -> None:
+        """Open Change Phone Number dialog for owner WhatsApp/SMS confirmation."""
+        if hasattr(self, "_drawer_btn"):
+            self._drawer_btn.setChecked(False)
+        if hasattr(self, "_quick_drawer"):
+            self._quick_drawer.hide()
+        if ChangePhoneDialog is None:
+            self._log.append_log("ERR: Change Phone module unavailable.")
+            return
+        if not _emergency_pw_configured() and EmergencySetupDialog is not None:
+            setup = EmergencySetupDialog(self)
+            setup.exec()
+            return
+        dlg = ChangePhoneDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._log.append_log("SYS: Owner WhatsApp/SMS phone number updated.")
+            if hasattr(self, "_cyber_terminal"):
+                self._cyber_terminal.add_line("Owner phone number updated", C.GREEN, "SEC")
 
     def _on_voiceprint_updated(self) -> None:
         self._log.append_log("SYS: PC-bound voiceprint updated — speaker lock refreshed.")
@@ -8395,6 +8525,33 @@ class MainWindow(QMainWindow):
         api_btn.setStyleSheet(_BTN_STYLE_PRI)
         api_btn.clicked.connect(self._open_change_api_key)
         lay.addWidget(api_btn)
+
+        em_btn = QPushButton("🛡  EMERGENCY ACCESS")
+        em_btn.setFixedHeight(28)
+        em_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        em_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        em_btn.setToolTip("Unlock non-voice controls with owner WhatsApp confirmation (voice stays locked)")
+        em_btn.setStyleSheet(_BTN_STYLE_PRI)
+        em_btn.clicked.connect(self._open_emergency_access)
+        lay.addWidget(em_btn)
+
+        pw_btn = QPushButton("🔐  CHANGE PASSWORD")
+        pw_btn.setFixedHeight(26)
+        pw_btn.setFont(QFont("Courier New", 7))
+        pw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pw_btn.setToolTip("Change Emergency Access password (requires earlier password first)")
+        pw_btn.setStyleSheet(_BTN_STYLE_DIM)
+        pw_btn.clicked.connect(self._open_change_password)
+        lay.addWidget(pw_btn)
+
+        ph_btn = QPushButton("📱  CHANGE PHONE NUMBER")
+        ph_btn.setFixedHeight(26)
+        ph_btn.setFont(QFont("Courier New", 7))
+        ph_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ph_btn.setToolTip("Update owner WhatsApp / SMS number for Emergency Access confirmations")
+        ph_btn.setStyleSheet(_BTN_STYLE_DIM)
+        ph_btn.clicked.connect(self._open_change_phone)
+        lay.addWidget(ph_btn)
 
         model_btn = QPushButton("✦  Change Gemini Model")
         model_btn.setFixedHeight(28)
@@ -10724,6 +10881,14 @@ class JarvisUI:
     @on_voice_verified.setter
     def on_voice_verified(self, cb):
         self._win.on_voice_verified = cb
+
+    @property
+    def on_emergency_mode_changed(self):
+        return self._win.on_emergency_mode_changed
+
+    @on_emergency_mode_changed.setter
+    def on_emergency_mode_changed(self, cb):
+        self._win.on_emergency_mode_changed = cb
 
     @property
     def on_gemini_model_change(self):
