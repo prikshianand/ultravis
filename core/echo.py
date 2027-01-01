@@ -59,7 +59,7 @@ import numpy as np
 _BAND_EDGES = (200, 400, 700, 1100, 1700, 2600, 3800, 5200, 7000)
 
 _HISTORY_S = 1.5      # how far back an echo could plausibly have been played
-_MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
+_MIN_LEVEL = 0.025     # sensitive enough for distant/far-field interrupts
 
 # The threshold is not a tuned constant. It is placed just above essentially ALL
 # the echo this particular room has been seen to produce. Residuals measured on
@@ -75,17 +75,17 @@ _MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
 # quiet setup even a voice whose formants sit close to ours stands clear of the
 # echo, and in a bad one nothing reliably does. The right response to the last
 # row is to say so — not to interrupt at random.
-_MIN_USER = 0.15      # never call anything below this a voice
-_HEAD_Q = 97          # percentile of observed echo the threshold must clear
-_HEAD_MULT = 1.15     # ...with this much headroom above it
+_MIN_USER = 0.12      # never call anything below this a voice
+_HEAD_Q = 95          # percentile of observed echo the threshold must clear
+_HEAD_MULT = 1.10     # ...with this much headroom above it
 
 # Above this echo floor, content separates the two poorly. Loudness cannot
 # rescue it — in exactly those rooms the echo already saturates the level meter,
 # so a level test can never be passed. Time can: echo wobbles around its median
 # while a person talking holds above it, so such rooms hold the evidence longer.
-_UNRELIABLE_FLOOR = 0.22
-_BLOCKS_NORMAL = 5    # ~320 ms of sustained evidence
-_BLOCKS_NOISY = 12    # ~770 ms when the room is this hard
+_UNRELIABLE_FLOOR = 0.24
+_BLOCKS_NORMAL = 3    # ~190 ms — snappy interrupt even from across the room
+_BLOCKS_NOISY = 7     # ~450 ms when the room is reverberant/loud
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"

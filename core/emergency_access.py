@@ -29,11 +29,13 @@ import os
 import platform
 import re
 import secrets
+import smtplib
 import threading
 import time
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass, field
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -56,6 +58,73 @@ _PBKDF2_ITERATIONS = 150_000
 _MIN_PASSWORD_LEN = 4
 _DENY_LOCKOUT_SECONDS = 300  # 5 min lockout after an owner DENY decision
 _DEFAULT_APPROVAL_TIMEOUT = 180  # 3 minutes to respond
+DEFAULT_GUEST_SESSION_MINUTES = 30  # auto-lock guest session after 30 min by default
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Command Whitelist / Restricted Permissions (for Emergency / Guest Mode)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_RESTRICTED_RULES: list[tuple[str, str, tuple[str, ...]]] = [
+    (
+        "spidervis",
+        "Opening SpiderVis / Spider Mode is restricted in Emergency Access.",
+        ("spider mode", "spider mod", "spidervis", "activate spider", "enable spider", "turn on spider"),
+    ),
+    (
+        "power",
+        "Shutting down, restarting, or locking the PC is restricted in Emergency Access.",
+        ("shutdown", "shut down", "turn off pc", "power off", "restart pc", "restart computer", "reboot", "log off", "logoff", "hibernate"),
+    ),
+    (
+        "close_window",
+        "Closing windows or apps is restricted in Emergency Access.",
+        ("close window", "close app", "close tab", "close chrome", "close whatsapp", "close all", "alt+f4", "kill process", "end task", "band karo"),
+    ),
+    (
+        "delete_file",
+        "Deleting files or folders is restricted in Emergency Access.",
+        ("delete file", "delete folder", "delete ", "remove file", "remove folder", "rmdir", "erase ", "wipe ", "empty recycle", "unlink ", "rm -"),
+    ),
+    (
+        "secrets",
+        "Accessing saved passwords, API keys, or security configs is restricted in Emergency Access.",
+        ("api_keys", "api key", "emergency_access", "saved password", "my password", "show password", "passwords", "credential", "auth token", "secret key", "voiceprint"),
+    ),
+    (
+        "game",
+        "Launching games is restricted in Emergency Access.",
+        ("play game", "launch game", "open game", "start game", "steam", "epic games", "valorant", "gta", "minecraft", "roblox", "cs2", "csgo", "fortnite", "pubg", "bgmi", "euro truck", "assetto corsa", "fifa", "riot client"),
+    ),
+]
+
+
+def check_guest_command_permission(text: str) -> tuple[bool, str, str]:
+    """Check if a command is permitted in Emergency / Guest Mode.
+
+    Returns (allowed, category, reason).
+    Safe tasks (opening WhatsApp/apps, sending messages, creating presentations,
+    answering questions) return (True, 'safe', '').
+    """
+    low = (text or "").strip().lower()
+    if not low:
+        return True, "safe", ""
+    for category, reason, keywords in _RESTRICTED_RULES:
+        for kw in keywords:
+            if kw in low:
+                return False, category, reason
+    return True, "safe", ""
+
+
+def _extract_duration_minutes(reply_text: str, default_minutes: int = DEFAULT_GUEST_SESSION_MINUTES) -> int:
+    """Parse optional duration in minutes from owner reply like 'YES 4829 15'."""
+    nums = re.findall(r"\b(\d{1,3})\b", reply_text or "")
+    # Ignore 4-digit codes; take any trailing 1..180 minute number
+    for n in reversed(nums):
+        val = int(n)
+        if 1 <= val <= 240:
+            return val
+    return max(1, int(default_minutes))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -123,9 +192,10 @@ def get_owner_phone(path: Path = EMERGENCY_CONFIG_PATH) -> str:
 def set_initial_credentials(
     password: str,
     owner_phone: str,
+    owner_gmail: str = "",
     path: Path = EMERGENCY_CONFIG_PATH,
 ) -> tuple[bool, str]:
-    """Save the first-time emergency password and owner phone number."""
+    """Save the first-time emergency password, owner phone number, and Gmail."""
     pw = (password or "").strip()
     if len(pw) < _MIN_PASSWORD_LEN:
         return False, f"Password must be at least {_MIN_PASSWORD_LEN} characters."
@@ -134,6 +204,12 @@ def set_initial_credentials(
         return False, norm_phone
 
     cfg = load_config(path)
+    if owner_gmail.strip():
+        ok_gm, norm_gm = validate_gmail(owner_gmail)
+        if not ok_gm:
+            return False, norm_gm
+        cfg["owner_gmail"] = norm_gm
+
     salt = secrets.token_hex(16)
     cfg.update({
         "password_hash": _hash_password(pw, salt),
@@ -143,7 +219,236 @@ def set_initial_credentials(
         "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
     })
     save_config(cfg, path)
-    return True, "Emergency password and owner phone saved."
+    return True, "Emergency password, phone number, and Gmail saved."
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Memorized Owner Gmail & Single-Use 6-Digit OTP Engine
+# ─────────────────────────────────────────────────────────────────────────────
+
+_OTP_TTL_SECONDS = 300  # 5 minutes
+_OTP_LOCK = threading.Lock()
+_ACTIVE_OTPS: dict[str, dict] = {}  # purpose -> {"code_hash", "salt", "expires_at", "email"}
+
+
+def validate_gmail(email: str) -> tuple[bool, str]:
+    raw = (email or "").strip().lower()
+    if not raw:
+        return False, "Please enter a Gmail address."
+    if not re.match(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$", raw):
+        return False, "Enter a valid Gmail address (e.g. yourname@gmail.com)."
+    return True, raw
+
+
+def mask_email(email: str) -> str:
+    raw = (email or "").strip()
+    if "@" not in raw:
+        return "****"
+    local, domain = raw.split("@", 1)
+    if len(local) <= 2:
+        return f"{local[:1]}*@{domain}"
+    return f"{local[:2]}{'*' * max(2, len(local) - 2)}@{domain}"
+
+
+def get_owner_gmail(path: Path = EMERGENCY_CONFIG_PATH) -> str:
+    return str(load_config(path).get("owner_gmail") or "").strip().lower()
+
+
+def is_gmail_configured(path: Path = EMERGENCY_CONFIG_PATH) -> bool:
+    return bool(get_owner_gmail(path))
+
+
+def set_owner_gmail(email: str, path: Path = EMERGENCY_CONFIG_PATH) -> tuple[bool, str]:
+    """Save owner Gmail (used for one-time initial setup when unset)."""
+    ok, norm = validate_gmail(email)
+    if not ok:
+        return False, norm
+    cfg = load_config(path)
+    cfg["owner_gmail"] = norm
+    cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    save_config(cfg, path)
+    return True, f"Owner Gmail saved: {mask_email(norm)}"
+
+
+def change_owner_gmail(
+    new_gmail: str,
+    current_password: str,
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Update the memorized owner Gmail after verifying the current password."""
+    if is_password_configured(path) and not verify_password(current_password, path=path):
+        return False, "Current password is incorrect."
+    ok, norm = validate_gmail(new_gmail)
+    if not ok:
+        return False, norm
+    cfg = load_config(path)
+    cfg["owner_gmail"] = norm
+    cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    save_config(cfg, path)
+    return True, f"Owner Gmail updated to {mask_email(norm)}."
+
+
+def change_owner_gmail_with_otp(
+    otp_code: str,
+    new_gmail: str,
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Update the memorized owner Gmail ONLY after verifying a 6-digit OTP
+    sent to the currently memorized owner Gmail."""
+    ok, norm = validate_gmail(new_gmail)
+    if not ok:
+        return False, norm
+    ok_otp, msg_otp = verify_gmail_otp("change_gmail", otp_code)
+    if not ok_otp:
+        return False, msg_otp
+    cfg = load_config(path)
+    cfg["owner_gmail"] = norm
+    cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    save_config(cfg, path)
+    return True, f"OTP verified — Owner Gmail updated to {mask_email(norm)}."
+
+
+def save_smtp_config(
+    smtp_email: str = "",
+    smtp_app_password: str = "",
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> None:
+    """Save optional Gmail SMTP credentials for sending real 6-digit OTP emails."""
+    cfg = load_config(path)
+    if smtp_email is not None:
+        cfg["smtp_email"] = smtp_email.strip().lower()
+    if smtp_app_password:
+        cfg["smtp_app_password"] = smtp_app_password.replace(" ", "").strip()
+    save_config(cfg, path)
+
+
+def verify_owner_identity_for_reset(
+    credential: str,
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Allow identity check using EITHER the earlier password OR registered phone number."""
+    cred = (credential or "").strip()
+    if not cred:
+        return False, "Enter your earlier password or registered phone number."
+    if verify_password(cred, path=path):
+        return True, "password"
+    stored_phone = re.sub(r"\D+", "", get_owner_phone(path))
+    entered_phone = re.sub(r"\D+", "", cred)
+    if stored_phone and entered_phone and len(entered_phone) >= 7:
+        if entered_phone == stored_phone or stored_phone.endswith(entered_phone) or entered_phone.endswith(stored_phone):
+            return True, "phone"
+    return False, "Does not match your current password or registered phone number."
+
+
+def _send_email_smtp(to_email: str, subject: str, body: str, cfg: dict) -> tuple[bool, str]:
+    """Send an email strictly to the memorized owner Gmail via Gmail SMTP SSL."""
+    sender = str(cfg.get("smtp_email") or os.environ.get("ULTRAVIS_SMTP_EMAIL") or to_email).strip()
+    app_pw = str(cfg.get("smtp_app_password") or os.environ.get("ULTRAVIS_SMTP_APP_PASSWORD") or "").replace(" ", "").strip()
+    if not app_pw:
+        return False, (
+            "Gmail App Password not configured yet. Open WHATSAPP / SMS / GMAIL SETUP "
+            "and add your Gmail App Password to send real OTP emails."
+        )
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = sender
+        msg["To"] = to_email
+        msg.set_content(body)
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+            smtp.login(sender, app_pw)
+            smtp.send_message(msg)
+        return True, f"6-digit OTP sent to {mask_email(to_email)}."
+    except Exception as e:
+        return False, f"Gmail SMTP error: {e}"
+
+
+def send_gmail_otp(
+    purpose: str = "password_reset",
+    detail: str = "",
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Generate a single-use 6-digit OTP and send it ONLY to the memorized owner Gmail."""
+    owner_gmail = get_owner_gmail(path)
+    if not owner_gmail:
+        return False, "No owner Gmail is configured yet. Set it up in Settings -> Change Gmail."
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    salt = secrets.token_hex(16)
+    code_hash = _hash_password(code, salt)
+    expires_at = time.time() + _OTP_TTL_SECONDS
+
+    with _OTP_LOCK:
+        _ACTIVE_OTPS[purpose] = {
+            "code_hash": code_hash,
+            "salt": salt,
+            "expires_at": expires_at,
+            "email": owner_gmail,
+        }
+
+    cfg = load_config(path)
+    now_str = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    pc_name = platform.node() or os.environ.get("COMPUTERNAME") or "ULTRAVIS-PC"
+    label_map = {
+        "password_reset": "PASSWORD RESET",
+        "change_gmail": "CHANGE GMAIL",
+        "restricted_task": "RESTRICTED TASK",
+        "emergency_access": "EMERGENCY ACCESS",
+    }
+    label = label_map.get(purpose, "SECURITY VERIFICATION")
+    subject = f"ULTRAVIS {label} — One-Time OTP: {code}"
+    body = (
+        f"ULTRAVIS Security Verification ({label})\n"
+        f"PC: {pc_name}\n"
+        f"Time: {now_str}\n"
+        + (f"Details: {detail}\n" if detail else "")
+        + f"\nYour ONE-TIME 6-digit OTP is:\n\n    {code}\n\n"
+        f"This code expires in 5 minutes and can only be used once.\n"
+        f"If you did NOT request this, ignore this email — your system stays locked."
+    )
+    return _send_email_smtp(owner_gmail, subject, body, cfg)
+
+
+def verify_gmail_otp(purpose: str, code: str) -> tuple[bool, str]:
+    """Verify and immediately consume a single-use 6-digit OTP."""
+    entered = re.sub(r"\D+", "", code or "")
+    if len(entered) != 6:
+        return False, "Enter the 6-digit OTP sent to your Gmail."
+    with _OTP_LOCK:
+        rec = _ACTIVE_OTPS.get(purpose)
+        if not rec:
+            return False, "No active OTP. Click 'Send OTP to Gmail' first."
+        if time.time() > float(rec["expires_at"]):
+            _ACTIVE_OTPS.pop(purpose, None)
+            return False, "OTP has expired. Request a new 6-digit OTP."
+        candidate = _hash_password(entered, rec["salt"])
+        if not hmac.compare_digest(candidate, rec["code_hash"]):
+            return False, "Invalid 6-digit OTP."
+        # Consume immediately so it can NEVER be reused
+        _ACTIVE_OTPS.pop(purpose, None)
+    return True, "OTP verified."
+
+
+def change_password_with_otp(
+    otp_code: str,
+    new_password: str,
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Reset/change password ONLY after verifying the one-time 6-digit Gmail OTP."""
+    new_pw = (new_password or "").strip()
+    if len(new_pw) < _MIN_PASSWORD_LEN:
+        return False, f"New password must be at least {_MIN_PASSWORD_LEN} characters."
+    ok_otp, msg_otp = verify_gmail_otp("password_reset", otp_code)
+    if not ok_otp:
+        return False, msg_otp
+
+    cfg = load_config(path)
+    salt = secrets.token_hex(16)
+    cfg["password_hash"] = _hash_password(new_pw, salt)
+    cfg["password_salt"] = salt
+    cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    save_config(cfg, path)
+    return True, "OTP verified — Emergency password updated successfully."
 
 
 def verify_password(password: str, path: Path = EMERGENCY_CONFIG_PATH) -> bool:
@@ -576,6 +881,8 @@ class EmergencyAccessManager:
         self._timeout_seconds = max(30, int(timeout_seconds))
         self._current_req: Optional[ApprovalRequest] = None
         self._active_emergency_mode: bool = False
+        self._session_expires_at: float = 0.0
+        self._session_duration_minutes: int = DEFAULT_GUEST_SESSION_MINUTES
         self._denied_until: float = 0.0
         self._poll_stop = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
@@ -583,7 +890,26 @@ class EmergencyAccessManager:
     @property
     def is_emergency_active(self) -> bool:
         with self._lock:
+            if self._active_emergency_mode and self._session_expires_at > 0 and time.time() >= self._session_expires_at:
+                self._active_emergency_mode = False
+                self._session_expires_at = 0.0
             return self._active_emergency_mode
+
+    def session_remaining_seconds(self) -> int:
+        with self._lock:
+            if not self._active_emergency_mode or self._session_expires_at <= 0:
+                return 0
+            return max(0, int(round(self._session_expires_at - time.time())))
+
+    def check_session_expiry(self) -> bool:
+        """Return True if an active guest session JUST expired and auto-locked."""
+        with self._lock:
+            if self._active_emergency_mode and self._session_expires_at > 0 and time.time() >= self._session_expires_at:
+                self._active_emergency_mode = False
+                self._session_expires_at = 0.0
+                self._poll_stop.set()
+                return True
+            return False
 
     @property
     def is_denied_locked(self) -> bool:
@@ -603,6 +929,7 @@ class EmergencyAccessManager:
         """Exit Emergency Access (e.g. when owner verifies voice or logs out)."""
         with self._lock:
             self._active_emergency_mode = False
+            self._session_expires_at = 0.0
             self._poll_stop.set()
 
     def clear_lockout_by_owner(self) -> None:
@@ -615,9 +942,9 @@ class EmergencyAccessManager:
         password: str,
         on_decision: Optional[Callable[[ApprovalRequest, bool, str], None]] = None,
     ) -> tuple[bool, Optional[ApprovalRequest], str]:
-        """Validate password and start a remote owner approval request.
+        """Validate password and send a one-time 6-digit OTP to the memorized owner Gmail.
 
-        Does NOT unlock Emergency Access! Caller must wait for `on_decision`.
+        Does NOT unlock Emergency Access until the owner's 6-digit Gmail OTP is verified.
         """
         if not is_password_configured():
             return False, None, "No emergency password is set. Set it up first."
@@ -628,16 +955,15 @@ class EmergencyAccessManager:
             return (
                 False,
                 None,
-                f"Access was DENIED by the owner. System locked in offline/standby mode ({mins:02d}:{secs:02d} remaining).",
+                f"Access was DENIED. System locked in offline/standby mode ({mins:02d}:{secs:02d} remaining).",
             )
 
         if not verify_password(password):
             return False, None, "Incorrect emergency password."
 
-        phone = get_owner_phone()
-        ok_phone, norm_phone = validate_phone(phone)
-        if not ok_phone:
-            return False, None, "No valid owner phone number configured. Update it in Settings."
+        owner_gmail = get_owner_gmail()
+        if not owner_gmail:
+            return False, None, "No owner Gmail is configured. Set it in Settings -> Change Gmail first."
 
         now = time.time()
         code = f"{secrets.randbelow(9000) + 1000}"
@@ -645,60 +971,39 @@ class EmergencyAccessManager:
             request_id=secrets.token_hex(6),
             code=code,
             pc_name=platform.node() or os.environ.get("COMPUTERNAME") or "ULTRAVIS-PC",
-            owner_phone=norm_phone,
+            owner_phone=get_owner_phone(),
             created_at=now,
             expires_at=now + self._timeout_seconds,
+            delivery_channel="gmail_otp",
         )
 
         with self._lock:
             self._poll_stop.set()
             self._poll_stop = threading.Event()
             self._current_req = req
-            stop_ev = self._poll_stop
 
-        # Send WhatsApp / ntfy notification
-        ok, channel, detail = send_confirmation_notice(req)
-        req.delivery_channel = channel
-        req.delivery_detail = detail
-
-        # Start background polling for remote owner reply (Twilio WhatsApp / ntfy)
-        def _poll_loop():
-            cfg = load_config()
-            while not stop_ev.is_set():
-                if req.status != "pending":
-                    return
-                if time.time() >= req.expires_at:
-                    self.resolve_request(req.request_id, "timeout", source="timeout", on_decision=on_decision)
-                    return
-
-                decision = _poll_twilio_whatsapp_reply(req, cfg)
-                source = "whatsapp_api"
-                if not decision:
-                    decision = _poll_ntfy_reply(req, cfg)
-                    source = "ntfy"
-
-                if decision in ("approved", "denied"):
-                    self.resolve_request(req.request_id, decision, source=source, on_decision=on_decision)
-                    return
-
-                stop_ev.wait(3.0)
-
-        t = threading.Thread(target=_poll_loop, name="EmergencyApprovalPoll", daemon=True)
-        self._poll_thread = t
-        t.start()
-
-        if ok:
-            return True, req, f"Confirmation sent to {mask_phone(norm_phone)} via WhatsApp. Waiting for owner decision..."
-        return True, req, f"Request {code} created, waiting for owner decision ({detail})."
+        otp_ok, otp_msg = send_gmail_otp(
+            purpose="emergency_access",
+            detail=f"Emergency Access requested on {req.pc_name}.",
+        )
+        req.delivery_detail = otp_msg
+        if not otp_ok:
+            return False, None, otp_msg
+        return True, req, f"6-digit OTP sent strictly to {mask_email(owner_gmail)}. Enter it below to unlock."
 
     def resolve_request(
         self,
         request_id: str,
         decision: str,
         source: str = "remote",
+        duration_minutes: int | None = None,
         on_decision: Optional[Callable[[ApprovalRequest, bool, str], None]] = None,
     ) -> tuple[bool, str]:
         """Finalize a pending approval request ('approved' | 'denied' | 'timeout')."""
+        cfg = load_config()
+        default_mins = int(cfg.get("guest_session_minutes") or DEFAULT_GUEST_SESSION_MINUTES)
+        dur_mins = max(1, min(240, int(duration_minutes if duration_minutes is not None else default_mins)))
+
         with self._lock:
             req = self._current_req
             if req is None or req.request_id != request_id:
@@ -713,9 +1018,12 @@ class EmergencyAccessManager:
 
             if decision == "approved":
                 self._active_emergency_mode = True
+                self._session_duration_minutes = dur_mins
+                self._session_expires_at = time.time() + (dur_mins * 60.0)
                 self._denied_until = 0.0
             else:
                 self._active_emergency_mode = False
+                self._session_expires_at = 0.0
                 if decision == "denied":
                     self._denied_until = time.time() + _DENY_LOCKOUT_SECONDS
 
@@ -726,6 +1034,21 @@ class EmergencyAccessManager:
             except Exception:
                 pass
         return True, sms_detail
+
+    def request_task_permission(
+        self,
+        task_text: str,
+        category: str,
+        reason: str,
+        on_decision: Optional[Callable[[str, str], None]] = None,
+    ) -> tuple[bool, str, str]:
+        """Send a one-time 6-digit OTP to the memorized owner Gmail for a restricted task."""
+        owner_gmail = get_owner_gmail()
+        if not owner_gmail:
+            return False, "", "No owner Gmail configured. Set it in Settings -> Change Gmail."
+        detail = f"Category: {category.upper()} | Command: {task_text[:140]} | {reason}"
+        ok, msg = send_gmail_otp(purpose="restricted_task", detail=detail)
+        return ok, "gmail_otp", f"Restricted task blocked — {msg}"
 
     def cancel_pending(self) -> None:
         with self._lock:

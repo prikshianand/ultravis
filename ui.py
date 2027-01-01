@@ -74,21 +74,27 @@ except Exception:
 try:
     from core.emergency_access import (
         emergency_manager as _emergency_manager,
+        is_gmail_configured as _emergency_gmail_configured,
         is_password_configured as _emergency_pw_configured,
     )
     from core.emergency_dialogs import (
+        ChangeGmailDialog,
         ChangePasswordDialog,
         ChangePhoneDialog,
         EmergencyAccessDialog,
         EmergencySetupDialog,
+        GmailSetupDialog,
     )
 except Exception:
     _emergency_manager = None
+    _emergency_gmail_configured = lambda: True
     _emergency_pw_configured = lambda: True
+    ChangeGmailDialog = None
     ChangePasswordDialog = None
     ChangePhoneDialog = None
     EmergencyAccessDialog = None
     EmergencySetupDialog = None
+    GmailSetupDialog = None
 
 
 def _base_dir() -> Path:
@@ -832,12 +838,20 @@ class HudCanvas(QWidget):
         self._uploaded_image: QPixmap | None = None
         self._uploaded_image_name = ""
         # Load the persistent "Chief" bottom-right brand logo (shown in all modes & states)
+        # Checks source dir, PyInstaller _MEIPASS bundle, and _internal/ so it renders on every PC.
         self._chief_logo: QPixmap | None = None
-        _chief_logo_path = BASE_DIR / "core" / "chief_logo.png"
-        if _chief_logo_path.exists():
-            _pm = QPixmap(str(_chief_logo_path))
-            if not _pm.isNull():
-                self._chief_logo = _pm
+        _chief_candidates = [BASE_DIR / "core" / "chief_logo.png"]
+        _mp = getattr(sys, "_MEIPASS", None)
+        if _mp:
+            _chief_candidates.insert(0, Path(_mp) / "core" / "chief_logo.png")
+        _chief_candidates.append(BASE_DIR / "_internal" / "core" / "chief_logo.png")
+        _chief_candidates.append(Path(__file__).resolve().parent / "core" / "chief_logo.png")
+        for _cp in _chief_candidates:
+            if _cp.is_file():
+                _pm = QPixmap(str(_cp))
+                if not _pm.isNull():
+                    self._chief_logo = _pm
+                    break
 
         # The holographic head that fills the HUD. If it could not be imported
         # we fall back to the old glowing core so the panel is never empty.
@@ -2321,18 +2335,27 @@ class HudCanvas(QWidget):
         # VOICE ID sub-label beneath status pill
         _v_ok = getattr(self, "_voice_verified", True)
         _em_ok = getattr(self, "_emergency_mode", False)
-        if _v_ok:
+        _owner_lock = getattr(self, "_owner_lock_enabled", True)
+        if not _owner_lock:
+            _v_txt = "OWNER LOCK OFF — OPEN ACCESS"
+            _v_col = C.PRI
+        elif _v_ok:
             _v_txt = "VOICE ID VERIFIED"
             _v_col = C.GREEN if not self.muted else C.TEXT_DIM
         elif _em_ok:
-            _v_txt = "EMERGENCY ACCESS — VOICE LOCKED"
-            _v_col = C.AMBER
+            _rem = int(getattr(self, "_guest_remaining_sec", 0) or 0)
+            if _rem > 0:
+                _m, _s = divmod(_rem, 60)
+                _v_txt = f"GUEST ACCESS — {_m:02d}:{_s:02d} LEFT (VOICE LOCKED)"
+            else:
+                _v_txt = "EMERGENCY ACCESS — VOICE LOCKED"
+            _v_col = C.ACC2
         else:
             _v_txt = "OFFLINE / STANDBY — VOICE LOCKED"
             _v_col = C.RED
         p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(_v_col, 215), 1))
-        p.drawText(QRectF(cx - 140.0, sy + 21.0, 280.0, 14.0),
+        p.drawText(QRectF(cx - 160.0, sy + 21.0, 320.0, 14.0),
                    Qt.AlignmentFlag.AlignCenter, _v_txt)
 
         # ── Audio-Reactive Waveform Beneath Core ────────────────────────────
@@ -2916,11 +2939,11 @@ class MetricBar(QWidget):
 
 
 class SystemHealthLogWidget(QWidget):
-    """Compact 2-column system health stats card with live status dots."""
+    """2-column system health stats card with enlarged readable status rows."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(74)
+        self.setFixedHeight(96)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._lines = [
             ("PROCS",     "NOMINAL",     C.PRI),
@@ -2953,127 +2976,195 @@ class SystemHealthLogWidget(QWidget):
         r = QRectF(1.0, 1.0, W - 2.0, H - 2.0)
         _draw_panel_frame(p, r)
 
-        p.setFont(_display_font(8, bold=True, spacing=1.0))
+        p.setFont(_display_font(9, bold=True, spacing=1.0))
         p.setPen(QPen(qcol(C.TEXT_MED), 1))
-        p.drawText(QRectF(10, 4, 180, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM HEALTH")
+        p.drawText(QRectF(12, 6, 180, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SYSTEM HEALTH")
         p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
-        p.drawText(QRectF(W - 64, 4, 54, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● LIVE")
+        p.drawText(QRectF(W - 68, 6, 56, 17), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● LIVE")
 
         p.setPen(QPen(qcol(C.BORDER, 150), 1))
-        p.drawLine(QPointF(10, 21), QPointF(W - 10, 21))
+        p.drawLine(QPointF(12, 25), QPointF(W - 12, 25))
 
         # 2-column grid for PROCS | RAM LOAD / THREADS | INTEGRITY
-        col_w = (W - 22.0) / 2.0
+        col_w = (W - 26.0) / 2.0
         for i, (key, val, col) in enumerate(self._lines):
             row = i // 2
-            cx = 10.0 + (i % 2) * (col_w + 4.0)
-            ry = 25.0 + row * 22.0
+            cx = 12.0 + (i % 2) * (col_w + 4.0)
+            ry = 31.0 + row * 30.0
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(qcol(col, 230)))
-            p.drawEllipse(QPointF(cx + 3.0, ry + 10.0), 2.3, 2.3)
-
-            p.setFont(_mono_font(6, bold=True))
-            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-            p.drawText(QRectF(cx + 9.0, ry, col_w - 10.0, 10.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key)
+            p.setBrush(QBrush(qcol(col, 235)))
+            p.drawEllipse(QPointF(cx + 3.5, ry + 13.0), 2.8, 2.8)
 
             p.setFont(_mono_font(7, bold=True))
+            p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+            p.drawText(QRectF(cx + 11.0, ry, col_w - 12.0, 12.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key)
+
+            p.setFont(_mono_font(8, bold=True))
             p.setPen(QPen(qcol(col if col in (C.RED, C.ACC2) else C.WHITE), 1))
-            p.drawText(QRectF(cx + 9.0, ry + 9.5, col_w - 10.0, 11.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val)
+            p.drawText(QRectF(cx + 11.0, ry + 12.5, col_w - 12.0, 14.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val)
+        p.end()
+
+
+class _PillToggleSwitch(QWidget):
+    """Compact rounded pill slider toggle switch matching the clean toggle style."""
+
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self.setFixedSize(44, 22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, checked: bool, emit_signal: bool = False) -> None:
+        val = bool(checked)
+        if val == self._checked:
+            return
+        self._checked = val
+        self.update()
+        if emit_signal:
+            self.toggled.emit(self._checked)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self._checked, emit_signal=True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        track = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        radius = (h - 2.0) / 2.0
+        if self._checked:
+            p.setBrush(QBrush(qcol(C.PRI, 70)))
+            p.setPen(QPen(qcol(C.PRI, 220), 1.3))
+        else:
+            p.setBrush(QBrush(qcol(C.BAR_BG, 230)))
+            p.setPen(QPen(qcol(C.BORDER_B, 140), 1.1))
+        p.drawRoundedRect(track, radius, radius)
+
+        knob_d = h - 8.0
+        kx = (w - knob_d - 4.0) if self._checked else 4.0
+        ky = 4.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(qcol(C.PRI if self._checked else C.TEXT_DIM, 250)))
+        p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
         p.end()
 
 
 class LiveHudDock(QWidget):
-    """LIVE HUD switch: one button and a slide switch for the gesture HUD."""
+    """Compact pill-toggle dock with LIVE HUD and VOICE LOCK switches."""
 
     toggled = pyqtSignal(bool)
+    owner_lock_toggled = pyqtSignal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(88)
+        self.setMinimumHeight(142)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._on = None
-        self._guard = False
+        self._on = False
+        self._owner_lock = True
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(9, 24, 9, 7)
-        lay.setSpacing(6)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
 
-        row = QHBoxLayout()
-        row.setSpacing(7)
+        hdr = QLabel("ACCESS & VISION")
+        hdr.setFont(_display_font(8, bold=True, spacing=1.2))
+        hdr.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        lay.addWidget(hdr)
 
-        self._btn = QPushButton("LIVE HUD : OFF")
-        self._btn.setFixedHeight(26)
-        self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setFont(_mono_font(7, bold=True))
-        self._btn.clicked.connect(self._toggle)
-        row.addWidget(self._btn, stretch=1)
+        def _make_row(title: str, sub: str, initial: bool) -> tuple[QFrame, QLabel, QLabel, _PillToggleSwitch]:
+            box = QFrame()
+            box.setMinimumHeight(46)
+            box.setStyleSheet(f"""
+                QFrame {{
+                    background: rgba(12, 24, 36, 215);
+                    border: 1px solid {C.BORDER_B};
+                    border-radius: 8px;
+                }}
+            """)
+            bl = QHBoxLayout(box)
+            bl.setContentsMargins(12, 7, 10, 7)
+            bl.setSpacing(8)
+            tl = QVBoxLayout()
+            tl.setSpacing(2)
+            name_lbl = QLabel(title)
+            name_lbl.setFont(_mono_font(8, bold=True))
+            name_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; border: none;")
+            state_lbl = QLabel(sub)
+            state_lbl.setFont(_mono_font(7, bold=True))
+            state_lbl.setStyleSheet(f"color: {C.PRI if initial else C.TEXT_DIM}; background: transparent; border: none;")
+            tl.addWidget(name_lbl)
+            tl.addWidget(state_lbl)
+            bl.addLayout(tl, stretch=1)
+            sw = _PillToggleSwitch(initial)
+            bl.addWidget(sw)
+            return box, name_lbl, state_lbl, sw
 
-        self._off = QLabel("OFF")
-        self._off.setFont(_mono_font(6, bold=True))
-        self._off.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        row.addWidget(self._off)
+        hud_box, _, self._hud_state_lbl, self._hud_switch = _make_row(
+            "LIVE HUD", "OFF", False
+        )
+        self._hud_switch.toggled.connect(self._on_hud_toggled)
+        lay.addWidget(hud_box)
 
-        self._slider = QSlider(Qt.Orientation.Horizontal)
-        self._slider.setRange(0, 1)
-        self._slider.setSingleStep(1)
-        self._slider.setPageStep(1)
-        self._slider.setFixedWidth(54)
-        self._slider.setStyleSheet(f"""
-            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 5px; border-radius: 2px; }}
-            QSlider::sub-page:horizontal {{ background: {C.PRI}; border-radius: 2px; }}
-            QSlider::handle:horizontal {{ background: {C.PRI}; width: 12px; margin: -4px 0; border-radius: 6px; }}
-        """)
-        self._slider.valueChanged.connect(self._on_slider)
-        row.addWidget(self._slider)
+        self._owner_box, _, self._owner_state_lbl, self._owner_switch = _make_row(
+            "VOICE LOCK", "ON", True
+        )
+        self._owner_switch.toggled.connect(self._on_owner_lock_toggled)
+        lay.addWidget(self._owner_box)
 
-        self._onlbl = QLabel("ON")
-        self._onlbl.setFont(_mono_font(6, bold=True))
-        self._onlbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        row.addWidget(self._onlbl)
-        lay.addLayout(row)
+    def set_voice_lock_visible(self, visible: bool) -> None:
+        """Hide the VOICE LOCK toggle whenever voice is NOT verified as the owner."""
+        if hasattr(self, "_owner_box"):
+            self._owner_box.setVisible(bool(visible))
+            self.setMinimumHeight(142 if visible else 92)
+            self.updateGeometry()
 
-        hint = QLabel("CAMERA + HAND GESTURE HUD")
-        hint.setFont(_mono_font(6))
-        hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        lay.addWidget(hint)
+    def _on_hud_toggled(self, on: bool) -> None:
+        self._on = bool(on)
+        self._hud_state_lbl.setText("ON" if on else "OFF")
+        self._hud_state_lbl.setStyleSheet(
+            f"color: {C.PRI if on else C.TEXT_DIM}; background: transparent; border: none;"
+        )
+        self.toggled.emit(self._on)
 
-        self.set_state(False)
+    def _on_owner_lock_toggled(self, on: bool) -> None:
+        self._owner_lock = bool(on)
+        self._owner_state_lbl.setText("ON" if on else "OFF — OPEN")
+        self._owner_state_lbl.setStyleSheet(
+            f"color: {C.GREEN if on else C.ACC2}; background: transparent; border: none;"
+        )
+        self.owner_lock_toggled.emit(self._owner_lock)
 
     def set_state(self, on: bool) -> None:
         on = bool(on)
-        if on == self._on:
-            return
         self._on = on
-        self._guard = True
-        try:
-            self._slider.setValue(1 if on else 0)
-        finally:
-            self._guard = False
-        self._btn.setText(f"LIVE HUD : {'ON' if on else 'OFF'}")
-        self._btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {C.PRI_GHO if on else C.PANEL};
-                color: {C.PRI if on else C.TEXT_MED};
-                border: 1px solid {C.PRI if on else C.BORDER_A};
-                border-radius: 4px; padding: 0 8px;
-            }}
-            QPushButton:hover {{ border-color: {C.PRI}; }}
-        """)
+        self._hud_switch.setChecked(on, emit_signal=False)
+        self._hud_state_lbl.setText("ON" if on else "OFF")
+        self._hud_state_lbl.setStyleSheet(
+            f"color: {C.PRI if on else C.TEXT_DIM}; background: transparent; border: none;"
+        )
         self.update()
 
-    def _emit(self) -> None:
-        self.toggled.emit(self._on)
-
-    def _on_slider(self, value: int) -> None:
-        if self._guard:
-            return
-        self.set_state(value > 0)
-        self._emit()
-
-    def _toggle(self) -> None:
-        self.set_state(not self._on)
-        self._emit()
+    def set_owner_lock(self, on: bool) -> None:
+        on = bool(on)
+        self._owner_lock = on
+        self._owner_switch.setChecked(on, emit_signal=False)
+        self._owner_state_lbl.setText("ON" if on else "OFF — OPEN")
+        self._owner_state_lbl.setStyleSheet(
+            f"color: {C.GREEN if on else C.ACC2}; background: transparent; border: none;"
+        )
+        self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -3082,7 +3173,7 @@ class LiveHudDock(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect().adjusted(1, 1, -1, -1))
         _draw_panel_frame(p, r)
-        p.setFont(_mono_font(7, bold=True))
+        p.end()
         p.setPen(QPen(qcol(C.GREEN if self._on else C.TEXT_DIM), 1))
         p.drawText(QRectF(self.width() - 60, 3, 52, 16),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -3360,10 +3451,16 @@ class TacticalGlobeMapWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = float(self.width()), float(self.height())
 
-        # Header (outer box covering & SPATIAL TRACKING text removed; status badge kept)
+        # Curved outer panel covering & SPATIAL TRACKING header
+        _draw_panel_frame(p, QRectF(1.0, 1.0, W - 2.0, H - 2.0))
+        p.setFont(_display_font(8, bold=True, spacing=1.0))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
+        p.drawText(QRectF(10, 4, 170, 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SPATIAL TRACKING")
         p.setFont(_mono_font(6, bold=True))
         p.setPen(QPen(qcol(C.GREEN), 1))
         p.drawText(QRectF(W - 96, 4, 86, 15), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "● ORBIT SYNC")
+        p.setPen(QPen(qcol(C.BORDER, 150), 1))
+        p.drawLine(QPointF(10, 21), QPointF(W - 10, 21))
 
         # Mini wireframe radar/globe reticle on the left
         R = 32.0
@@ -3404,7 +3501,7 @@ class CyberTerminalWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(106)
+        self.setFixedHeight(128)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         now_s = time.strftime("%H:%M:%S")
         self._lines: list[tuple[str, str, str, str]] = [
@@ -3413,6 +3510,7 @@ class CyberTerminalWidget(QWidget):
             (now_s, "SEC",  "Kernel integrity shield verified [0 faults]",   C.GREEN),
             (now_s, "CMD",  "Awaiting operator directive...",                C.TEXT),
         ]
+        self._chat_history: list[tuple[str, str, str]] = []
         self._visible_rows = 4
         self._scroll_idx = 0.0
         self._target_idx = 0.0
@@ -3421,6 +3519,25 @@ class CyberTerminalWidget(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start(45)
         self._blink_cnt = 0
+
+        # Clickable HISTORY icon button next to CLEAR
+        self._history_btn = QPushButton("◷ HISTORY", self)
+        self._history_btn.setFixedSize(64, 16)
+        self._history_btn.setFont(_mono_font(6, bold=True))
+        self._history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._history_btn.setToolTip("View full chat history from this session")
+        self._history_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(0, 240, 255, 0.08); color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 3px;
+                padding: 0 4px;
+            }}
+            QPushButton:hover {{
+                background: rgba(0, 240, 255, 0.22); color: {C.WHITE};
+                border-color: {C.PRI};
+            }}
+        """)
+        self._history_btn.clicked.connect(self.open_chat_history)
 
         # Clickable CLEAR button in top-right corner
         self._clear_btn = QPushButton("CLEAR", self)
@@ -3499,8 +3616,60 @@ class CyberTerminalWidget(QWidget):
     def _position_controls(self):
         if hasattr(self, "_clear_btn") and self._clear_btn is not None:
             self._clear_btn.move(max(6, self.width() - self._clear_btn.width() - 8), 2)
+        if hasattr(self, "_history_btn") and self._history_btn is not None:
+            cx = max(6, self.width() - self._clear_btn.width() - self._history_btn.width() - 14)
+            self._history_btn.move(cx, 2)
         if hasattr(self, "_vscroll") and self._vscroll is not None:
             self._vscroll.setGeometry(max(6, self.width() - 12), 23, 8, max(20, self.height() - 28))
+
+    def open_chat_history(self):
+        """Show a popup displaying the full chat history from this session."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("SESSION CHAT HISTORY")
+        dlg.resize(560, 400)
+        dlg.setStyleSheet(f"""
+            QDialog {{ background: {C.BG}; border: 1px solid {C.PRI}; }}
+            QLabel {{ color: {C.WHITE}; background: transparent; }}
+            QTextEdit {{
+                background: {C.PANEL2}; color: {C.TEXT};
+                border: 1px solid {C.BORDER}; border-radius: 6px; padding: 8px;
+            }}
+            QPushButton {{
+                background: {C.PANEL2}; color: {C.PRI};
+                border: 1px solid {C.BORDER_B}; border-radius: 5px; padding: 5px 12px;
+            }}
+            QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
+        """)
+        vl = QVBoxLayout(dlg)
+        vl.setContentsMargins(14, 12, 14, 12)
+        vl.setSpacing(8)
+        hdr = QLabel("◷  SESSION CHAT HISTORY")
+        hdr.setFont(_display_font(10, bold=True, spacing=1.0))
+        hdr.setStyleSheet(f"color: {C.PRI};")
+        vl.addWidget(hdr)
+
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setFont(_mono_font(9))
+        if self._chat_history:
+            lines = [f"[{ts}]  {tag}: {msg}" for ts, tag, msg in self._chat_history]
+            view.setPlainText("\n\n".join(lines))
+        else:
+            view.setPlainText("No chat messages recorded in this session yet.")
+        vl.addWidget(view, stretch=1)
+
+        row = QHBoxLayout()
+        clr = QPushButton("CLEAR HISTORY")
+        clr.setFont(_mono_font(7, bold=True))
+        clr.clicked.connect(lambda: (self._chat_history.clear(), view.setPlainText("History cleared.")))
+        row.addWidget(clr)
+        row.addStretch()
+        close_btn = QPushButton("CLOSE")
+        close_btn.setFont(_mono_font(7, bold=True))
+        close_btn.clicked.connect(dlg.accept)
+        row.addWidget(close_btn)
+        vl.addLayout(row)
+        dlg.exec()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -3538,9 +3707,15 @@ class CyberTerminalWidget(QWidget):
     def add_line(self, text: str, col: str = C.PRI, tag: str = "SYS"):
         ts = time.strftime("%H:%M:%S")
         self._lines.append((ts, tag, text, col))
+        if tag in ("CMD", "AI", "YOU"):
+            self._chat_history.append((ts, tag, text))
+            if len(self._chat_history) > 300:
+                self._chat_history.pop(0)
         if len(self._lines) > 120:
             self._lines.pop(0)
-        self._target_idx = float(max(0, len(self._lines) - self._visible_rows))
+        max_top = float(max(0, len(self._lines) - self._visible_rows))
+        self._target_idx = max_top
+        self._scroll_idx = max_top
         self._sync_scrollbar()
         self.update()
 
@@ -3581,7 +3756,7 @@ class CyberTerminalWidget(QWidget):
         p.drawText(QRectF(8, 3, 210, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CYBER-TERMINAL")
         p.setFont(_mono_font(7, bold=True))
         p.setPen(QPen(qcol(C.PRI_DIM), 1))
-        p.drawText(QRectF(self.width() - 180, 3, 118, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
+        p.drawText(QRectF(self.width() - 252, 3, 118, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "STREAM // AUTO")
 
         p.setPen(QPen(qcol(C.BORDER, 140), 1))
         p.drawLine(QPointF(6, 20), QPointF(self.width() - 6, 20))
@@ -4181,6 +4356,8 @@ class AudioMediaMatrixWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._status = "STANDBY"
+        self._pending_status: str | None = None
+        self._pending_until: float = 0.0
         self._title = ""
         self._artist = ""
         self._album = ""
@@ -4288,7 +4465,10 @@ class AudioMediaMatrixWidget(QWidget):
 
     def _trigger(self, action: str) -> None:
         if action == "play_pause" and self._status in ("PLAYING", "PAUSED"):
-            self._status = "PAUSED" if self._status == "PLAYING" else "PLAYING"
+            target = "PAUSED" if self._status == "PLAYING" else "PLAYING"
+            self._status = target
+            self._pending_status = target
+            self._pending_until = time.monotonic() + 1.8
             self._last_sync_ts = time.monotonic()
             self._update_play_button()
             self.update()
@@ -4306,7 +4486,16 @@ class AudioMediaMatrixWidget(QWidget):
             self._scroll_px = 0.0
             self._scroll_pause = 28
             self._refresh_song_volume()
-        self._status = str(state.get("status", "STANDBY") or "STANDBY")
+        new_status = str(state.get("status", "STANDBY") or "STANDBY")
+        now_m = time.monotonic()
+        if self._pending_status is not None:
+            if new_status == self._pending_status or now_m >= self._pending_until:
+                self._pending_status = None
+                self._pending_until = 0.0
+                self._status = new_status
+            # else: ignore stale SMTC poll during the brief toggle transition
+        else:
+            self._status = new_status
         self._title = new_title
         self._artist = str(state.get("artist", "") or "")
         self._album = str(state.get("album", "") or "")
@@ -7095,13 +7284,26 @@ class MainWindow(QMainWindow):
         self.hud._voice_verified = self._voice_verified
         self._emergency_mode = False
         self.hud._emergency_mode = False
+        self._owner_lock_enabled = True
+        try:
+            from memory.config_manager import get_owner_lock_enabled
+            self._owner_lock_enabled = get_owner_lock_enabled()
+        except Exception:
+            pass
+        self.hud._owner_lock_enabled = self._owner_lock_enabled
+        self.hud._guest_remaining_sec = 0
         self._emergency_setup_dlg = None
         self.on_voiceprint_updated = None
         self.on_voice_verified = None
         self.on_emergency_mode_changed = None
+        self.on_owner_lock_changed = None
         self.on_gemini_model_change = None
         QTimer.singleShot(950, self._check_voice_enrollment_on_startup)
         QTimer.singleShot(1450, self._check_emergency_setup_on_startup)
+        self._guest_timer = QTimer(self)
+        self._guest_timer.setInterval(1000)
+        self._guest_timer.timeout.connect(self._tick_guest_session)
+        self._guest_timer.start()
         self._cam_stop = threading.Event()
 
         # App-only brightness overlay (never changes whole PC brightness)
@@ -7859,7 +8061,15 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(14, 0, 14, 0)
         lay.setSpacing(8)
 
-        # Left: Bold white ULTRAVIS title immediately followed by 5 compact pill buttons
+        # Left: CF32 badge + Bold white ULTRAVIS title immediately followed by 5 compact pill buttons
+        cf_badge = QLabel("CF32")
+        cf_badge.setFont(_mono_font(8, bold=True))
+        cf_badge.setStyleSheet(
+            f"color: {C.PRI}; background: rgba(0, 240, 255, 0.12);"
+            f"border: 1px solid {C.BORDER_B}; border-radius: 5px; padding: 3px 8px;"
+        )
+        lay.addWidget(cf_badge)
+
         self._title_lbl = QLabel(self._assistant_name.upper())
         self._title_lbl.setFont(_display_font(16, bold=True, spacing=2.4))
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; border: none; padding-right: 6px;")
@@ -8098,9 +8308,12 @@ class MainWindow(QMainWindow):
         self._media_matrix = AudioMediaMatrixWidget()
         lay.addWidget(self._media_matrix)
 
-        # LIVE HUD slider/toggle bar right after Media Control
+        # LIVE HUD + VOICE LOCK slider/toggle bar right after Media Control
         self._live_hud_dock = LiveHudDock()
+        self._live_hud_dock.set_owner_lock(getattr(self, "_owner_lock_enabled", True))
+        self._live_hud_dock.set_voice_lock_visible(getattr(self, "_voice_verified", False))
         self._live_hud_dock.toggled.connect(self._toggle_gestures)
+        self._live_hud_dock.owner_lock_toggled.connect(self._toggle_owner_lock)
         lay.addWidget(self._live_hud_dock)
 
         lay.addStretch()
@@ -8250,7 +8463,7 @@ class MainWindow(QMainWindow):
         inp_row.setSpacing(6)
 
         self._input = QLineEdit()
-        self._input.setPlaceholderText("ENTER TACTICAL COMMAND... [ENTER]")
+        self._input.setPlaceholderText("Ask Ultravis anything")
         self._input.setFont(_mono_font(9))
         self._input.setFixedHeight(34)
         self._input.setStyleSheet(f"""
@@ -8354,6 +8567,8 @@ class MainWindow(QMainWindow):
     def _on_voice_verified(self, verified: bool) -> None:
         self._voice_verified = bool(verified) or not _voice_enrolled_this_pc()
         self.hud._voice_verified = self._voice_verified
+        if hasattr(self, "_live_hud_dock") and self._live_hud_dock is not None:
+            self._live_hud_dock.set_voice_lock_visible(self._voice_verified)
         if self._voice_verified:
             self._emergency_mode = False
             self.hud._emergency_mode = False
@@ -8369,15 +8584,23 @@ class MainWindow(QMainWindow):
                 self._log.append_log(f"ERR: Failed to apply voice verification state: {e}")
 
     def _check_emergency_setup_on_startup(self) -> None:
-        """Pop up Emergency Password setup ONLY ONCE if no password has been saved yet."""
-        if EmergencySetupDialog is None:
-            return
+        """Pop up Emergency Password / Gmail setup ONLY ONCE if not yet saved."""
         try:
-            if not _emergency_pw_configured():
-                self._log.append_log("SYS: First-time setup — set your Emergency Access password and phone number.")
+            if not _emergency_pw_configured() and EmergencySetupDialog is not None:
+                self._log.append_log("SYS: First-time setup — set your Emergency Access password, phone, and Gmail.")
                 dlg = EmergencySetupDialog(self)
                 dlg.setup_completed.connect(
-                    lambda: self._log.append_log("SYS: Emergency password memorized — will not prompt again.")
+                    lambda: self._log.append_log("SYS: Emergency password, phone & Gmail memorized — will not prompt again.")
+                )
+                self._emergency_setup_dlg = dlg
+                dlg.show()
+                dlg.raise_()
+                dlg.activateWindow()
+            elif not _emergency_gmail_configured() and GmailSetupDialog is not None:
+                self._log.append_log("SYS: First-time Gmail setup — enter your Gmail once for 6-digit OTP security.")
+                dlg = GmailSetupDialog(self)
+                dlg.gmail_saved.connect(
+                    lambda: self._log.append_log("SYS: Owner Gmail memorized — will not prompt again.")
                 )
                 self._emergency_setup_dlg = dlg
                 dlg.show()
@@ -8385,6 +8608,46 @@ class MainWindow(QMainWindow):
                 dlg.activateWindow()
         except Exception as e:
             self._log.append_log(f"ERR: Emergency setup check failed: {e}")
+
+    def _toggle_owner_lock(self, enabled: bool) -> None:
+        """Toggle Owner Lock ON (owner-only voice) or OFF (open to any voice)."""
+        enabled = bool(enabled)
+        self._owner_lock_enabled = enabled
+        self.hud._owner_lock_enabled = enabled
+        self.hud.update()
+        try:
+            from memory.config_manager import save_owner_lock_enabled
+            save_owner_lock_enabled(enabled)
+        except Exception:
+            pass
+        cb = getattr(self, "on_owner_lock_changed", None)
+        if callable(cb):
+            try:
+                cb(enabled)
+            except Exception as e:
+                self._log.append_log(f"ERR: Failed to apply owner lock state: {e}")
+        if hasattr(self, "_cyber_terminal"):
+            self._cyber_terminal.add_line(
+                "Owner Lock ON — owner voice only" if enabled else "Owner Lock OFF — open to all voices",
+                C.GREEN if enabled else C.ACC2,
+                "SEC",
+            )
+
+    def _tick_guest_session(self) -> None:
+        """Update remaining guest session countdown and auto-lock when expired."""
+        if _emergency_manager is None or not getattr(self, "_emergency_mode", False):
+            return
+        if _emergency_manager.check_session_expiry():
+            self.hud._guest_remaining_sec = 0
+            self._set_emergency_mode(False)
+            self._log.append_log("SYS: Guest session expired — auto-locked to OFFLINE / STANDBY.")
+            if hasattr(self, "_cyber_terminal"):
+                self._cyber_terminal.add_line("Guest session expired — auto-locked", C.RED, "SEC")
+            return
+        rem = _emergency_manager.session_remaining_seconds()
+        if rem != getattr(self.hud, "_guest_remaining_sec", 0):
+            self.hud._guest_remaining_sec = rem
+            self.hud.update()
 
     def _set_emergency_mode(self, enabled: bool) -> None:
         self._emergency_mode = bool(enabled)
@@ -8417,7 +8680,7 @@ class MainWindow(QMainWindow):
                 "SYS: Emergency Access APPROVED by owner — Tactical Command active, VOICE CONTROLS LOCKED."
             )
             if hasattr(self, "_cyber_terminal"):
-                self._cyber_terminal.add_line("Emergency Access ACTIVE (voice locked)", C.AMBER, "SEC")
+                self._cyber_terminal.add_line("Emergency Access ACTIVE (voice locked)", C.ACC2, "SEC")
         else:
             if not (_emergency_manager and _emergency_manager.is_emergency_active):
                 self._set_emergency_mode(False)
@@ -8460,6 +8723,28 @@ class MainWindow(QMainWindow):
             if hasattr(self, "_cyber_terminal"):
                 self._cyber_terminal.add_line("Owner phone number updated", C.GREEN, "SEC")
 
+    def _open_change_gmail(self) -> None:
+        """Open Change Gmail dialog for memorized 6-digit OTP delivery."""
+        if hasattr(self, "_drawer_btn"):
+            self._drawer_btn.setChecked(False)
+        if hasattr(self, "_quick_drawer"):
+            self._quick_drawer.hide()
+        if ChangeGmailDialog is None:
+            self._log.append_log("ERR: Change Gmail module unavailable.")
+            return
+        if not _emergency_gmail_configured() and GmailSetupDialog is not None:
+            setup = GmailSetupDialog(self)
+            if setup.exec() == QDialog.DialogCode.Accepted:
+                self._log.append_log("SYS: Owner Gmail memorized for OTP security.")
+                if hasattr(self, "_cyber_terminal"):
+                    self._cyber_terminal.add_line("Owner Gmail saved for OTP", C.GREEN, "SEC")
+            return
+        dlg = ChangeGmailDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._log.append_log("SYS: Owner Gmail updated.")
+            if hasattr(self, "_cyber_terminal"):
+                self._cyber_terminal.add_line("Owner Gmail updated", C.GREEN, "SEC")
+
     def _on_voiceprint_updated(self) -> None:
         self._log.append_log("SYS: PC-bound voiceprint updated — speaker lock refreshed.")
         cb = getattr(self, "on_voiceprint_updated", None)
@@ -8470,243 +8755,305 @@ class MainWindow(QMainWindow):
                 self._log.append_log(f"ERR: Failed to reload speaker verifier: {e}")
 
     def _build_quick_drawer(self) -> QWidget:
-        """Floating overlay panel shown when the ⚙ header button is toggled."""
+        """Centered modal Settings popup shown when the ⚙ header button is clicked."""
         _BTN_STYLE_PRI = f"""
             QPushButton {{
-                background: {C.PRI_GHO}; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px;
-                text-align: left; padding: 0 8px;
+                background: rgba(0, 240, 255, 0.12); color: {C.WHITE};
+                border: 1px solid {C.BORDER_B}; border-radius: 6px;
+                text-align: left; padding: 0 12px;
             }}
-            QPushButton:hover {{ background: {C.BORDER}; border-color: {C.PRI}; }}
+            QPushButton:hover {{ background: rgba(0, 240, 255, 0.24); border-color: {C.PRI}; }}
         """
         _BTN_STYLE_DIM = f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_MED};
-                border: 1px solid {C.BORDER}; border-radius: 3px;
-                text-align: left; padding: 0 8px;
+                background: rgba(12, 24, 36, 210); color: {C.TEXT};
+                border: 1px solid {C.BORDER}; border-radius: 6px;
+                text-align: left; padding: 0 12px;
             }}
-            QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B}; }}
+            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; background: rgba(16, 38, 54, 230); }}
         """
 
         w = QWidget(self.centralWidget())
         w.setObjectName("QuickDrawer")
         w.setStyleSheet(f"""
             QWidget#QuickDrawer {{
-                background: {C.DARK};
-                border: 1px solid {C.BORDER_B};
-                border-top: none;
-                border-radius: 0 0 6px 6px;
+                background: rgba(7, 15, 23, 248);
+                border: 1.5px solid {C.PRI};
+                border-radius: 12px;
             }}
         """)
         w.hide()
 
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 8, 10, 10)
-        lay.setSpacing(5)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(18, 14, 18, 16)
+        outer.setSpacing(12)
 
-        hdr = QLabel("◈ CONTROLS")
-        hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent; "
-                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
-        lay.addWidget(hdr)
+        # Modal header bar
+        hdr_row = QHBoxLayout()
+        hdr = QLabel("◈  ULTRAVIS SETTINGS")
+        hdr.setFont(_display_font(12, bold=True, spacing=1.6))
+        hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
+        hdr_row.addWidget(hdr)
+        hdr_row.addStretch()
+        close_btn = QPushButton("✕")
+        close_btn.setFixedSize(28, 28)
+        close_btn.setFont(_mono_font(10, bold=True))
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(255, 59, 92, 0.14); color: {C.RED};
+                border: 1px solid {C.RED}; border-radius: 14px;
+            }}
+            QPushButton:hover {{ background: rgba(255, 59, 92, 0.30); color: {C.WHITE}; }}
+        """)
+        close_btn.clicked.connect(lambda: (self._drawer_btn.setChecked(False), w.hide()))
+        hdr_row.addWidget(close_btn)
+        outer.addLayout(hdr_row)
+
+        div = QFrame()
+        div.setFrameShape(QFrame.Shape.HLine)
+        div.setStyleSheet(f"background: {C.BORDER_B}; border: none; max-height: 1px;")
+        outer.addWidget(div)
+
+        # 3-column categorized settings grid
+        grid = QHBoxLayout()
+        grid.setSpacing(14)
+
+        def _make_col(title: str) -> QVBoxLayout:
+            card = QFrame()
+            card.setStyleSheet(f"""
+                QFrame {{
+                    background: rgba(10, 22, 34, 215);
+                    border: 1px solid {C.BORDER};
+                    border-radius: 9px;
+                }}
+            """)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(10, 10, 10, 10)
+            cl.setSpacing(6)
+            lbl = QLabel(title)
+            lbl.setFont(_mono_font(7, bold=True))
+            lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none; padding-bottom: 4px;")
+            cl.addWidget(lbl)
+            grid.addWidget(card, stretch=1)
+            return cl
+
+        col_sec = _make_col("SECURITY & ACCESS")
+        col_sys = _make_col("AI & SYSTEM")
+        col_ui  = _make_col("AUDIO, VOICE & UI")
+
+        # Column 1: Security & Access
+        em_btn = QPushButton("🛡  EMERGENCY ACCESS")
+        em_btn.setFixedHeight(32)
+        em_btn.setFont(_mono_font(8, bold=True))
+        em_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        em_btn.setToolTip("Unlock non-voice controls using a one-time 6-digit OTP sent to memorized Gmail")
+        em_btn.setStyleSheet(_BTN_STYLE_PRI)
+        em_btn.clicked.connect(self._open_emergency_access)
+        col_sec.addWidget(em_btn)
+
+        pw_btn = QPushButton("🔐  CHANGE PASSWORD")
+        pw_btn.setFixedHeight(30)
+        pw_btn.setFont(_mono_font(7, bold=True))
+        pw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pw_btn.setToolTip("Change/reset password via earlier password or phone + 6-digit Gmail OTP")
+        pw_btn.setStyleSheet(_BTN_STYLE_DIM)
+        pw_btn.clicked.connect(self._open_change_password)
+        col_sec.addWidget(pw_btn)
+
+        ph_btn = QPushButton("📱  CHANGE PHONE NUMBER")
+        ph_btn.setFixedHeight(30)
+        ph_btn.setFont(_mono_font(7, bold=True))
+        ph_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ph_btn.setToolTip("Update owner WhatsApp / SMS number")
+        ph_btn.setStyleSheet(_BTN_STYLE_DIM)
+        ph_btn.clicked.connect(self._open_change_phone)
+        col_sec.addWidget(ph_btn)
+
+        gm_btn = QPushButton("✉  CHANGE GMAIL")
+        gm_btn.setFixedHeight(30)
+        gm_btn.setFont(_mono_font(7, bold=True))
+        gm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        gm_btn.setToolTip("Update memorized owner Gmail for one-time 6-digit OTPs")
+        gm_btn.setStyleSheet(_BTN_STYLE_DIM)
+        gm_btn.clicked.connect(self._open_change_gmail)
+        col_sec.addWidget(gm_btn)
 
         remote_btn = QPushButton("◉  REMOTE CONTROL")
         remote_btn.setFixedHeight(30)
-        remote_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        remote_btn.setFont(_mono_font(7, bold=True))
         remote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         remote_btn.setStyleSheet(_BTN_STYLE_PRI)
         remote_btn.clicked.connect(self._open_remote)
-        lay.addWidget(remote_btn)
+        col_sec.addWidget(remote_btn)
+        col_sec.addStretch()
 
+        # Column 2: AI & System
         api_btn = QPushButton("🔑  CHANGE API KEY")
-        api_btn.setFixedHeight(28)
-        api_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        api_btn.setFixedHeight(32)
+        api_btn.setFont(_mono_font(8, bold=True))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         api_btn.setStyleSheet(_BTN_STYLE_PRI)
         api_btn.clicked.connect(self._open_change_api_key)
-        lay.addWidget(api_btn)
+        col_sys.addWidget(api_btn)
 
-        em_btn = QPushButton("🛡  EMERGENCY ACCESS")
-        em_btn.setFixedHeight(28)
-        em_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        em_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        em_btn.setToolTip("Unlock non-voice controls with owner WhatsApp confirmation (voice stays locked)")
-        em_btn.setStyleSheet(_BTN_STYLE_PRI)
-        em_btn.clicked.connect(self._open_emergency_access)
-        lay.addWidget(em_btn)
-
-        pw_btn = QPushButton("🔐  CHANGE PASSWORD")
-        pw_btn.setFixedHeight(26)
-        pw_btn.setFont(QFont("Courier New", 7))
-        pw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        pw_btn.setToolTip("Change Emergency Access password (requires earlier password first)")
-        pw_btn.setStyleSheet(_BTN_STYLE_DIM)
-        pw_btn.clicked.connect(self._open_change_password)
-        lay.addWidget(pw_btn)
-
-        ph_btn = QPushButton("📱  CHANGE PHONE NUMBER")
-        ph_btn.setFixedHeight(26)
-        ph_btn.setFont(QFont("Courier New", 7))
-        ph_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        ph_btn.setToolTip("Update owner WhatsApp / SMS number for Emergency Access confirmations")
-        ph_btn.setStyleSheet(_BTN_STYLE_DIM)
-        ph_btn.clicked.connect(self._open_change_phone)
-        lay.addWidget(ph_btn)
-
-        model_btn = QPushButton("✦  Change Gemini Model")
-        model_btn.setFixedHeight(28)
-        model_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        model_btn = QPushButton("✦  CHANGE GEMINI MODEL")
+        model_btn.setFixedHeight(30)
+        model_btn.setFont(_mono_font(7, bold=True))
         model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        model_btn.setToolTip("Switch between Google Gemini models (2.5 Flash, 3.5 Flash-Lite, Live, and more)")
         model_btn.setStyleSheet(_BTN_STYLE_PRI)
         model_btn.clicked.connect(self._open_change_gemini_model)
-        lay.addWidget(model_btn)
-
-        fs_btn = QPushButton("⛶  FULLSCREEN  [F11]")
-        fs_btn.setFixedHeight(26)
-        fs_btn.setFont(QFont("Courier New", 7))
-        fs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        fs_btn.setStyleSheet(_BTN_STYLE_DIM)
-        fs_btn.clicked.connect(self._toggle_fullscreen)
-        lay.addWidget(fs_btn)
-
-        sc_btn = QPushButton("⊞  CREATE DESKTOP SHORTCUT")
-        sc_btn.setFixedHeight(26)
-        sc_btn.setFont(QFont("Courier New", 7))
-        sc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        sc_btn.setStyleSheet(_BTN_STYLE_DIM)
-        sc_btn.clicked.connect(self._create_desktop_shortcut)
-        lay.addWidget(sc_btn)
-
-        self._autostart_btn = QPushButton("◉  AUTO-START: OFF")
-        self._autostart_btn.setFixedHeight(26)
-        self._autostart_btn.setFont(QFont("Courier New", 7))
-        self._autostart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._autostart_btn.clicked.connect(self._toggle_autostart)
-        lay.addWidget(self._autostart_btn)
+        col_sys.addWidget(model_btn)
 
         cust_btn = QPushButton("⚙  CUSTOMISE ASSISTANT")
-        cust_btn.setFixedHeight(26)
-        cust_btn.setFont(QFont("Courier New", 7))
+        cust_btn.setFixedHeight(30)
+        cust_btn.setFont(_mono_font(7, bold=True))
         cust_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cust_btn.setStyleSheet(_BTN_STYLE_DIM)
         cust_btn.clicked.connect(self._open_customize)
-        lay.addWidget(cust_btn)
+        col_sys.addWidget(cust_btn)
 
-        self._brief_btn = QPushButton()
-        self._brief_btn.setFixedHeight(26)
-        self._brief_btn.setFont(QFont("Courier New", 7))
-        self._brief_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._brief_btn.clicked.connect(self._toggle_brief)
-        lay.addWidget(self._brief_btn)
+        self._autostart_btn = QPushButton("◉  AUTO-START: OFF")
+        self._autostart_btn.setFixedHeight(30)
+        self._autostart_btn.setFont(_mono_font(7, bold=True))
+        self._autostart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._autostart_btn.clicked.connect(self._toggle_autostart)
+        col_sys.addWidget(self._autostart_btn)
 
-        # ── Wake word ──────────────────────────────────────────────────────────
-        self._wake_btn = QPushButton()
-        self._wake_btn.setFixedHeight(26)
-        self._wake_btn.setFont(QFont("Courier New", 7))
-        self._wake_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_btn.clicked.connect(self._toggle_wake_word)
-        lay.addWidget(self._wake_btn)
+        fs_btn = QPushButton("⛶  FULLSCREEN  [F11]")
+        fs_btn.setFixedHeight(30)
+        fs_btn.setFont(_mono_font(7, bold=True))
+        fs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        fs_btn.setStyleSheet(_BTN_STYLE_DIM)
+        fs_btn.clicked.connect(self._toggle_fullscreen)
+        col_sys.addWidget(fs_btn)
 
-        self._wake_sleep_btn = QPushButton()
-        self._wake_sleep_btn.setFixedHeight(26)
-        self._wake_sleep_btn.setFont(QFont("Courier New", 7))
-        self._wake_sleep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_sleep_btn.clicked.connect(self._tap_wake_manual)
-        lay.addWidget(self._wake_sleep_btn)
-        # Neutral placeholder now; the real state (which may load the model to
-        # check readiness) is resolved lazily the first time the drawer opens.
-        self._wake_btn.setText("🎙  WAKE WORD")
-        self._wake_btn.setStyleSheet(_BTN_STYLE_DIM)
-        self._wake_sleep_btn.hide()
-
-        self._ptt_btn = QPushButton()
-        self._ptt_btn.setFixedHeight(26)
-        self._ptt_btn.setFont(QFont("Courier New", 7))
-        self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ptt_btn.clicked.connect(self._toggle_ptt)
-        lay.addWidget(self._ptt_btn)
-
-        self._refresh_talk_btns()
-
-        self._hud_btn = QPushButton()
-        self._hud_btn.setFixedHeight(26)
-        self._hud_btn.setFont(QFont("Courier New", 7))
-        self._hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hud_btn.clicked.connect(self._toggle_hud_style)
-        lay.addWidget(self._hud_btn)
-        self._refresh_hud_btn()
-
-        audio_btn = QPushButton("🎧  AUDIO DEVICES")
-        audio_btn.setFixedHeight(26)
-        audio_btn.setFont(QFont("Courier New", 7))
-        audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        audio_btn.setStyleSheet(_BTN_STYLE_DIM)
-        audio_btn.clicked.connect(self._open_audio_devices)
-        lay.addWidget(audio_btn)
+        sc_btn = QPushButton("⊞  DESKTOP SHORTCUT")
+        sc_btn.setFixedHeight(30)
+        sc_btn.setFont(_mono_font(7, bold=True))
+        sc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        sc_btn.setStyleSheet(_BTN_STYLE_DIM)
+        sc_btn.clicked.connect(self._create_desktop_shortcut)
+        col_sys.addWidget(sc_btn)
 
         mem_btn = QPushButton("🧠  MEMORY")
-        mem_btn.setFixedHeight(26)
-        mem_btn.setFont(QFont("Courier New", 7))
+        mem_btn.setFixedHeight(30)
+        mem_btn.setFont(_mono_font(7, bold=True))
         mem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         mem_btn.setStyleSheet(_BTN_STYLE_DIM)
         mem_btn.clicked.connect(self._open_memory_panel)
-        lay.addWidget(mem_btn)
+        col_sys.addWidget(mem_btn)
+        col_sys.addStretch()
+
+        # Column 3: Audio, Voice & UI
+        self._brief_btn = QPushButton()
+        self._brief_btn.setFixedHeight(30)
+        self._brief_btn.setFont(_mono_font(7, bold=True))
+        self._brief_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._brief_btn.clicked.connect(self._toggle_brief)
+        col_ui.addWidget(self._brief_btn)
+
+        self._wake_btn = QPushButton("🎙  WAKE WORD")
+        self._wake_btn.setFixedHeight(30)
+        self._wake_btn.setFont(_mono_font(7, bold=True))
+        self._wake_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wake_btn.setStyleSheet(_BTN_STYLE_DIM)
+        self._wake_btn.clicked.connect(self._toggle_wake_word)
+        col_ui.addWidget(self._wake_btn)
+
+        self._wake_sleep_btn = QPushButton()
+        self._wake_sleep_btn.setFixedHeight(28)
+        self._wake_sleep_btn.setFont(_mono_font(7, bold=True))
+        self._wake_sleep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wake_sleep_btn.clicked.connect(self._tap_wake_manual)
+        self._wake_sleep_btn.hide()
+        col_ui.addWidget(self._wake_sleep_btn)
+
+        self._ptt_btn = QPushButton()
+        self._ptt_btn.setFixedHeight(30)
+        self._ptt_btn.setFont(_mono_font(7, bold=True))
+        self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ptt_btn.clicked.connect(self._toggle_ptt)
+        col_ui.addWidget(self._ptt_btn)
+        self._refresh_talk_btns()
+
+        self._hud_btn = QPushButton()
+        self._hud_btn.setFixedHeight(30)
+        self._hud_btn.setFont(_mono_font(7, bold=True))
+        self._hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hud_btn.clicked.connect(self._toggle_hud_style)
+        col_ui.addWidget(self._hud_btn)
+        self._refresh_hud_btn()
+
+        audio_btn = QPushButton("🎧  AUDIO DEVICES")
+        audio_btn.setFixedHeight(30)
+        audio_btn.setFont(_mono_font(7, bold=True))
+        audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        audio_btn.setStyleSheet(_BTN_STYLE_DIM)
+        audio_btn.clicked.connect(self._open_audio_devices)
+        col_ui.addWidget(audio_btn)
 
         plugin_btn = QPushButton("🧩  PLUGINS")
-        plugin_btn.setFixedHeight(26)
-        plugin_btn.setFont(QFont("Courier New", 7))
+        plugin_btn.setFixedHeight(30)
+        plugin_btn.setFont(_mono_font(7, bold=True))
         plugin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         plugin_btn.setStyleSheet(_BTN_STYLE_DIM)
         plugin_btn.clicked.connect(self._open_plugin_manager)
-        lay.addWidget(plugin_btn)
+        col_ui.addWidget(plugin_btn)
 
         settings_btn = QPushButton("⚙  PLUGIN SETTINGS")
-        settings_btn.setFixedHeight(26)
-        settings_btn.setFont(QFont("Courier New", 7))
+        settings_btn.setFixedHeight(30)
+        settings_btn.setFont(_mono_font(7, bold=True))
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         settings_btn.setStyleSheet(_BTN_STYLE_DIM)
         settings_btn.clicked.connect(self._open_plugin_settings)
-        lay.addWidget(settings_btn)
+        col_ui.addWidget(settings_btn)
+        col_ui.addStretch()
 
-        # ── App-only Brightness Level control ─────────────────────────────────
-        self._brightness_btn = QPushButton("☀  Brightness Level")
-        self._brightness_btn.setFixedHeight(26)
-        self._brightness_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        outer.addLayout(grid)
+
+        # Bottom inline App Brightness control bar
+        self._brightness_btn = QPushButton("☀  APP BRIGHTNESS")
+        self._brightness_btn.setFixedHeight(28)
+        self._brightness_btn.setFont(_mono_font(7, bold=True))
         self._brightness_btn.setCheckable(True)
+        self._brightness_btn.setChecked(True)
         self._brightness_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._brightness_btn.setToolTip("Adjust brightness of the ULTRAVIS app window only (not your PC)")
         self._brightness_btn.setStyleSheet(_BTN_STYLE_PRI)
-        lay.addWidget(self._brightness_btn)
 
-        self._brightness_panel = QWidget()
-        self._brightness_panel.setStyleSheet("background: transparent;")
+        self._brightness_panel = QFrame()
+        self._brightness_panel.setStyleSheet(f"""
+            QFrame {{
+                background: rgba(10, 22, 34, 215);
+                border: 1px solid {C.BORDER};
+                border-radius: 8px;
+            }}
+        """)
         bp_lay = QHBoxLayout(self._brightness_panel)
-        bp_lay.setContentsMargins(2, 2, 2, 2)
-        bp_lay.setSpacing(6)
+        bp_lay.setContentsMargins(12, 6, 12, 6)
+        bp_lay.setSpacing(10)
+        bp_lbl = QLabel("☀  APP BRIGHTNESS")
+        bp_lbl.setFont(_mono_font(7, bold=True))
+        bp_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
+        bp_lay.addWidget(bp_lbl)
         self._brightness_slider = QSlider(Qt.Orientation.Horizontal)
         self._brightness_slider.setRange(25, 125)
         init_br = getattr(self, "_app_brightness", self._load_app_brightness())
         self._brightness_slider.setValue(init_br)
         self._brightness_slider.setStyleSheet(f"""
-            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 5px; border-radius: 2px; }}
-            QSlider::handle:horizontal {{ background: {C.PRI}; width: 12px; margin: -4px 0; border-radius: 6px; }}
-            QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 2px; }}
+            QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 6px; border-radius: 3px; }}
+            QSlider::handle:horizontal {{ background: {C.PRI}; width: 14px; margin: -4px 0; border-radius: 7px; }}
+            QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 3px; }}
         """)
         self._brightness_val_lbl = QLabel(f"{init_br}%")
-        self._brightness_val_lbl.setFixedWidth(34)
+        self._brightness_val_lbl.setFixedWidth(40)
         self._brightness_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._brightness_val_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        self._brightness_val_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._brightness_val_lbl.setFont(_mono_font(8, bold=True))
+        self._brightness_val_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; border: none;")
         self._brightness_slider.valueChanged.connect(lambda v: self._apply_app_brightness(v, save=True))
         bp_lay.addWidget(self._brightness_slider, stretch=1)
         bp_lay.addWidget(self._brightness_val_lbl)
-        self._brightness_panel.hide()
-        lay.addWidget(self._brightness_panel)
-        self._brightness_btn.toggled.connect(lambda checked: (
-            self._brightness_panel.setVisible(checked),
-            self._position_quick_drawer(),
-        ))
+        outer.addWidget(self._brightness_panel)
 
         w.adjustSize()
         return w
@@ -9042,11 +9389,14 @@ class MainWindow(QMainWindow):
     def _position_quick_drawer(self):
         if not hasattr(self, '_quick_drawer'):
             return
-        _W = 240
+        cw = self.centralWidget()
+        _W = min(760, max(540, cw.width() - 60))
         self._quick_drawer.setFixedWidth(_W)
         self._quick_drawer.adjustSize()
-        x = max(12, self.centralWidget().width() - _W - 14)
-        self._quick_drawer.setGeometry(x, 54, _W, self._quick_drawer.sizeHint().height())
+        _H = min(cw.height() - 40, self._quick_drawer.sizeHint().height())
+        x = max(12, (cw.width() - _W) // 2)
+        y = max(12, (cw.height() - _H) // 2)
+        self._quick_drawer.setGeometry(x, y, _W, _H)
 
     def set_gestures_enabled(self, enabled: bool) -> None:
         """Thread-safe entrypoint for voice AI tool actions/gesture_control.py."""
@@ -10889,6 +11239,14 @@ class JarvisUI:
     @on_emergency_mode_changed.setter
     def on_emergency_mode_changed(self, cb):
         self._win.on_emergency_mode_changed = cb
+
+    @property
+    def on_owner_lock_changed(self):
+        return self._win.on_owner_lock_changed
+
+    @on_owner_lock_changed.setter
+    def on_owner_lock_changed(self, cb):
+        self._win.on_owner_lock_changed = cb
 
     @property
     def on_gemini_model_change(self):

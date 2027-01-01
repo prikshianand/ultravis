@@ -134,17 +134,43 @@ def _search_in_app(query: str) -> None:
     _clear_and_paste(query)
     time.sleep(1.0)
 
-def _desktop_send(app_name: str, receiver: str, message: str) -> str:
-    if not _open_app(app_name):
-        return f"Could not open {app_name}."
+def _focus_desktop_window(app_name: str) -> bool:
+    """Bring an already-open desktop app window (e.g. WhatsApp) to the foreground."""
+    if _get_os() != "windows":
+        return False
+    try:
+        from actions.computer_control import _focus_window_win32
+        ok, _ = _focus_window_win32(app_name)
+        return ok
+    except Exception:
+        return False
 
-    time.sleep(1.0)
+
+def _desktop_send(app_name: str, receiver: str, message: str) -> str:
+    if not _focus_desktop_window(app_name):
+        if not _open_app(app_name):
+            return f"Could not open {app_name}."
+        time.sleep(1.5)
+        _focus_desktop_window(app_name)
+
+    time.sleep(0.6)
     _search_in_app(receiver)
-    pyautogui.press("enter")
-    time.sleep(0.8)
+
+    # In modern WhatsApp Desktop (WebView2), pressing Enter alone keeps focus
+    # in the search input box and appends the message after the contact name.
+    # Press Down to highlight the first matching chat result, then Enter to open it.
+    if app_name.strip().lower() in ("whatsapp", "telegram", "discord", "signal"):
+        time.sleep(0.6)
+        pyautogui.press("down")
+        time.sleep(0.25)
+        pyautogui.press("enter")
+        time.sleep(1.1)
+    else:
+        pyautogui.press("enter")
+        time.sleep(0.8)
 
     _paste_text(message)
-    time.sleep(0.2)
+    time.sleep(0.25)
     pyautogui.press("enter")
     time.sleep(0.3)
     return f"Message sent to {receiver} via {app_name}."

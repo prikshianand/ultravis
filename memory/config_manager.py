@@ -239,12 +239,12 @@ def get_turn_tuning() -> dict:
             return default
 
     return {
-        "enabled":    bool(cfg.get("enabled", False)),
-        "silence_ms": _int("silence_ms", 550, 200, 3000),
-        "prefix_ms":  _int("prefix_ms", 150, 0, 1000),
-        # "high" = quicker to decide speech has ended.
+        "enabled":    bool(cfg.get("enabled", True)),
+        "silence_ms": _int("silence_ms", 350, 200, 3000),
+        "prefix_ms":  _int("prefix_ms", 120, 0, 1000),
+        # "high" = quickest to decide speech has started and ended.
         "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
-        "start_sensitivity": str(cfg.get("start_sensitivity", "default")).lower(),
+        "start_sensitivity": str(cfg.get("start_sensitivity", "high")).lower(),
     }
 
 
@@ -273,7 +273,7 @@ def get_proactive_audio_enabled() -> bool:
     sentence as not addressed to it, and only changing its mind once the next
     one arrives.
     """
-    return bool(load_api_keys().get("proactive_audio", True))
+    return bool(load_api_keys().get("proactive_audio", False))
 
 
 def save_proactive_audio_enabled(enabled: bool) -> None:
@@ -449,6 +449,16 @@ def get_voice_verify_enabled() -> bool:
 
 def save_voice_verify_enabled(enabled: bool) -> None:
     _patch_config(voice_verify_enabled=bool(enabled))
+
+
+def get_owner_lock_enabled() -> bool:
+    """When True (default), only the enrolled owner's voice is accepted.
+    When False, Ultravis accepts and responds to other people's voices too."""
+    return bool(load_api_keys().get("owner_lock_enabled", True))
+
+
+def save_owner_lock_enabled(enabled: bool) -> None:
+    _patch_config(owner_lock_enabled=bool(enabled))
 
 
 def get_voice_verify_threshold() -> float:

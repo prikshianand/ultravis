@@ -1,133 +1,5 @@
 [
   {
-    "title": "Accident हो जाएगा? अगर मैं चलती Car में Handbrake लगा दूँ तो ? MUST WATCH !!",
-    "artist": "Arun Panwar",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:22:33"
-  },
-  {
-    "title": "Barbaad (From \"Saiyaara\")",
-    "artist": "The Rish",
-    "album": "Barbaad (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-22 21:25:24"
-  },
-  {
-    "title": "Mere Ghar Ram Aaye Hain",
-    "artist": "Jubin Nautiyal",
-    "album": "Mere Ghar Ram Aaye Hain",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:25:40"
-  },
-  {
-    "title": "Ram Siya Ram (From \"Adipurush\")",
-    "artist": "Sachet-Parampara",
-    "album": "Ram Siya Ram (From \"Adipurush\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:29:29"
-  },
-  {
-    "title": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
-    "artist": "Mithoon",
-    "album": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:33:14"
-  },
-  {
-    "title": "Tu Hi Haqeeqat",
-    "artist": "Pritam",
-    "album": "Tum Mile (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:40:18"
-  },
-  {
-    "title": "Shaam O Subah Tu Mera - From \"Gabbar Is Back\"",
-    "artist": "Arijit Singh",
-    "album": "Shaam O Subah Tu Mera (From \"Gabbar Is Back\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:40:30"
-  },
-  {
-    "title": "Mann Mera",
-    "artist": "Gajendra Verma",
-    "album": "Table No. 21 (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:40:51"
-  },
-  {
-    "title": "Zaalima",
-    "artist": "Arijit Singh",
-    "album": "The Arijit Singh Collection",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:44:11"
-  },
-  {
-    "title": "Labon Ko",
-    "artist": "Pritam",
-    "album": "Bhool Bhulaiyaa",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:45:15"
-  },
-  {
-    "title": "Pehle Bhi Main",
-    "artist": "Vishal Mishra",
-    "album": "ANIMAL",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:45:45"
-  },
-  {
-    "title": "Dhun (From \"Saiyaara\")",
-    "artist": "Mithoon",
-    "album": "Dhun (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:50:57"
-  },
-  {
-    "title": "Tu Hai Ki Nahi",
-    "artist": "Ankit Tiwari",
-    "album": "Roy",
-    "source": "Spotify",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:51:08"
-  },
-  {
-    "title": "Tum Se Hi",
-    "artist": "Pritam",
-    "album": "Jab We Met",
-    "source": "Spotify",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:51:16"
-  },
-  {
-    "title": "Barbaad (From \"Saiyaara\")",
-    "artist": "The Rish",
-    "album": "Barbaad (From \"Saiyaara\")",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:52:39"
-  },
-  {
-    "title": "Pal",
-    "artist": "Javed-Mohsin",
-    "album": "Pal",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 21:52:41"
-  },
-  {
     "title": "Zinda",
     "artist": "Shankar-Ehsaan-Loy",
     "album": "Bhaag Milkha Bhaag (Original Motion Picture Soundtrack)",
@@ -398,5 +270,133 @@
     "source": "SPOTIFY",
     "status": "PAUSED",
     "timestamp": "2026-12-26 09:07:03"
+  },
+  {
+    "title": "Mere Ghar Ram Aaye Hain",
+    "artist": "Jubin Nautiyal",
+    "album": "Mere Ghar Ram Aaye Hain",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 18:39:57"
+  },
+  {
+    "title": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
+    "artist": "Mithoon",
+    "album": "Tera Mera Rishta - New Version (From \"Awarapan 2\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 18:44:51"
+  },
+  {
+    "title": "Ae Dil Hai Mushkil Title Track",
+    "artist": "Pritam",
+    "album": "Ae Dil Hai Mushkil (Original Motion Picture Soundtrack) [Deluxe Edition]",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 18:51:57"
+  },
+  {
+    "title": "Tum Hi Ho (From \"Aashiqui 2)",
+    "artist": "Arijit Singh",
+    "album": "Love Dose Arijit Singh",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 18:56:26"
+  },
+  {
+    "title": "Sunn Raha Hai",
+    "artist": "Ankit Tiwari",
+    "album": "Aashiqui 2",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:01:48"
+  },
+  {
+    "title": "Tum Ho Toh (From \"Saiyaara\")",
+    "artist": "Vishal Mishra",
+    "album": "Tum Ho Toh (From \"Saiyaara\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:12:30"
+  },
+  {
+    "title": "Humnava Mere",
+    "artist": "Jubin Nautiyal",
+    "album": "Humnava Mere",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:17:48"
+  },
+  {
+    "title": "Mann Mera",
+    "artist": "Gajendra Verma",
+    "album": "Table No. 21 (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:27:04"
+  },
+  {
+    "title": "Sanam Re",
+    "artist": "Mithoon",
+    "album": "Sanam Re",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:30:24"
+  },
+  {
+    "title": "Chale Aana (From \"De De Pyaar De\")",
+    "artist": "Amaal Mallik",
+    "album": "Chale Aana (From \"De De Pyaar De\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:36:33"
+  },
+  {
+    "title": "Chahun Main Ya Naa (From \"Aashiqui 2\")",
+    "artist": "Palak Muchhal",
+    "album": "Best Of Palak Muchhal",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:44:17"
+  },
+  {
+    "title": "Samjhawan",
+    "artist": "Jawad Ahmad",
+    "album": "Samjhawan",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:49:22"
+  },
+  {
+    "title": "Jaiye Sajana",
+    "artist": "Shashwat Sachdev",
+    "album": "Dhurandhar The Revenge",
+    "source": "Spotify",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:49:43"
+  },
+  {
+    "title": "Dil Ibaadat",
+    "artist": "Pritam",
+    "album": "Tum Mile (Original Motion Picture Soundtrack)",
+    "source": "Spotify",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 19:49:58"
+  },
+  {
+    "title": "Kabhi Jo Baadal Barse (From \"Jackpot)",
+    "artist": "Arijit Singh",
+    "album": "Love Dose Arijit Singh",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 20:05:19"
+  },
+  {
+    "title": "Phir Bhi Tumko Chaahunga",
+    "artist": "Mithoon",
+    "album": "Yaadon Ka Safar",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-01 20:09:33"
   }
 ]

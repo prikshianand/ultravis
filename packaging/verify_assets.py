@@ -11,6 +11,7 @@ REQUIRED_FILES = [
     ("ui.py", 1024),
     ("core/prompt.txt", 128),
     ("core/face_model.obj", 4096),
+    ("core/chief_logo.png", 1024),
     ("dashboard/static/app.html", 256),
     ("dashboard/static/login.html", 128),
     ("config/api_keys.example.json", 64),

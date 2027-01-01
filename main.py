@@ -74,7 +74,9 @@ from memory.config_manager     import (
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled, get_input_device, get_output_device,
     get_voice_verify_enabled, get_voice_verify_threshold, get_voice_barge_in_enabled,
+    get_owner_lock_enabled,
 )
+from core.emergency_access     import check_guest_command_permission, emergency_manager
 from core                      import gemini as _gemini
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
@@ -152,11 +154,11 @@ class _FarFieldAGC:
 
     def __init__(
         self,
-        target_rms: float = 2400.0,
-        noise_gate: float = 75.0,
-        max_gain: float = 6.0,
-        attack: float = 0.35,
-        release: float = 0.08,
+        target_rms: float = 3800.0,
+        noise_gate: float = 35.0,
+        max_gain: float = 12.0,
+        attack: float = 0.45,
+        release: float = 0.12,
     ) -> None:
         self._target_rms = float(target_rms)
         self._noise_gate = float(noise_gate)
@@ -700,7 +702,8 @@ class JarvisLive:
         # so on another PC the old owner's voiceprint is never used.
         self._speaker_verifier: SpeakerVerifier | None = None
         self._last_reject_say_t: float = 0.0
-        self._voice_verified: bool = not is_enrolled_for_this_pc()
+        self._owner_lock_enabled: bool = get_owner_lock_enabled()
+        self._voice_verified: bool = (not is_enrolled_for_this_pc()) or (not self._owner_lock_enabled)
         self._emergency_mode: bool = False
         if get_voice_verify_enabled() or is_enrolled_for_this_pc():
             sv = SpeakerVerifier(
@@ -708,6 +711,7 @@ class JarvisLive:
                 logger=lambda msg: print(msg),
                 on_status=self._on_speaker_verify_status,
             )
+            sv.set_enabled(self._owner_lock_enabled)
             if sv.start():
                 self._speaker_verifier = sv
         # `stream.write()` returns when the buffer accepts the audio, not when the
@@ -727,6 +731,7 @@ class JarvisLive:
         self.ui.on_voiceprint_updated = self._reload_speaker_verifier
         self.ui.on_voice_verified     = self._on_voice_verified
         self.ui.on_emergency_mode_changed = self._on_emergency_mode_changed
+        self.ui.on_owner_lock_changed = self._on_owner_lock_changed
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -866,7 +871,7 @@ class JarvisLive:
             self.ui.set_listening_enabled(False)
             self._show_idle_state()
             return False
-        if enabled and is_enrolled_for_this_pc() and not self._voice_verified:
+        if enabled and self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified:
             self.ui.write_log(
                 "SYS: Offline / Standby mode — Voice ID not verified. Click VOICE ID to run your voice test."
             )
@@ -913,7 +918,7 @@ class JarvisLive:
     def set_spider_mode(self, enabled: bool, reason: str = "command", reconnect: bool = True) -> bool:
         """Switch between Normal Mode (ULTRAVIS, coding disabled) and Spider Mode (SPIDERVIS, neon red, coding unlocked)."""
         enabled = bool(enabled)
-        voice_locked = is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode
+        voice_locked = self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode
         if enabled == self._spider_mode:
             self.ui.set_spider_mode(enabled)
             if voice_locked or self._emergency_mode:
@@ -1141,11 +1146,36 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
-        if is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode:
+        if self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified and not self._emergency_mode:
             self.ui.write_log(
                 "SYS: Offline / Standby mode — voice test did not match. Click VOICE ID or use Emergency Access in Settings."
             )
             return
+        # Command whitelist gate during Emergency Access (guest mode)
+        if self._emergency_mode and self._owner_lock_enabled:
+            allowed, category, reason = check_guest_command_permission(text)
+            if not allowed:
+                self.ui.write_log(f"SEC: BLOCKED ({category.upper()}) — {reason}")
+                def _on_task_decision(decision: str, cmd_text: str):
+                    if decision == "approved":
+                        self.ui.write_log(f"SYS: Owner APPROVED restricted task — executing: {cmd_text[:60]}")
+                        if self._loop and self.session:
+                            asyncio.run_coroutine_threadsafe(
+                                self.session.send_client_content(
+                                    turns={"role": "user", "parts": [{"text": cmd_text}]},
+                                    turn_complete=True,
+                                ),
+                                self._loop,
+                            )
+                    elif decision == "denied":
+                        self.ui.write_log(f"SEC: Owner DENIED restricted task: {cmd_text[:60]}")
+                    else:
+                        self.ui.write_log(f"SEC: Restricted task timed out (denied): {cmd_text[:60]}")
+                _, _, pmsg = emergency_manager.request_task_permission(
+                    text, category, reason, on_decision=_on_task_decision
+                )
+                self.ui.write_log(f"SYS: {pmsg}")
+                return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Jarvis" or the WAKE NOW button.
@@ -1154,6 +1184,29 @@ class JarvisLive:
             return
 
         low = (text or "").lower().strip()
+        # Instant local fast-path for simple media commands (<50ms, no LLM round-trip)
+        _fast_media = {
+            "play": "play", "resume": "play", "play music": "play", "resume music": "play", "play song": "play",
+            "pause": "pause", "pause music": "pause", "stop music": "pause", "pause song": "pause",
+            "next": "next", "next song": "next", "skip": "next", "skip song": "next", "next track": "next",
+            "previous": "previous", "previous song": "previous", "prev": "previous", "prev song": "previous",
+        }
+        if low in _fast_media:
+            _act = _fast_media[low]
+            def _run_fast_media():
+                try:
+                    from plugins import Spotify_Jarvis_Search_Play_FIXED as _sp
+                    _sp.run({"action": _act})
+                except Exception:
+                    pass
+            threading.Thread(target=_run_fast_media, name="FastMediaCmd", daemon=True).start()
+            self.ui.write_log(f"SYS: Instant media command — {_act.upper()}.")
+            return
+        if low in ("mute", "unmute"):
+            self.ui.set_muted(low == "mute") if hasattr(self.ui, "set_muted") else None
+            self.ui.write_log(f"SYS: Mic {'muted' if low == 'mute' else 'unmuted'}.")
+            return
+
         if any(p in low for p in ("close all news", "close news", "clear all news", "clear news", "dismiss news", "band karo news")):
             self.ui.close_all_news()
         elif any(p in low for p in ("open any news", "open news in full screen", "open news", "expand news", "fullscreen news")):
@@ -1258,8 +1311,25 @@ class JarvisLive:
         else:
             self.ui.write_log(f"SYS: Default Gemini model set to '{model_id}'.")
 
+    def _on_owner_lock_changed(self, enabled: bool) -> None:
+        """Toggle owner-only voice lock live without deleting the stored voiceprint."""
+        self._owner_lock_enabled = bool(enabled)
+        if self._speaker_verifier is not None:
+            try:
+                self._speaker_verifier.set_enabled(self._owner_lock_enabled)
+            except Exception:
+                pass
+        if not self._owner_lock_enabled:
+            self._voice_verified = True
+            self.ui.write_log("SYS: Owner Lock OFF — accepting commands from any voice.")
+        else:
+            self._voice_verified = not is_enrolled_for_this_pc()
+            self.ui.write_log("SYS: Owner Lock ON — only enrolled owner's voice is accepted.")
+
     def _on_speaker_verify_status(self, status: str, score: float) -> None:
         """React immediately when live speaker verification rejects a bystander."""
+        if not self._owner_lock_enabled:
+            return
         if status != "rejected":
             return
         # Never accuse our own speaker output / room echo of being a bystander
@@ -1880,12 +1950,13 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Mark LV voice barge-in: use EchoGuard's content subtraction to
-                # tell a real user voice apart from speaker echo.
+                # Mark LV voice barge-in: apply far-field AGC before EchoGuard so
+                # distant voices reliably clear the level gate to interrupt.
                 if self._barge_in_enabled and not self.ui.muted and not self._phone_active:
                     try:
+                        barge_pcm = self._mic_agc.process(indata)
                         if self._echo.is_user_speech(
-                                indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
+                                barge_pcm, SEND_SAMPLE_RATE, _pcm_level(barge_pcm)):
                             self._barge_hits += 1
                             if self._barge_hits >= self._echo.required_blocks:
                                 self._barge_hits = 0
@@ -1922,16 +1993,16 @@ class JarvisLive:
                 return
 
             # ── Mark LV: Speaker verification (voice-only gate) ─────────────
-            # Non-blocking check: when enabled and enrolled, only audio from
-            # the enrolled voice (or within its grace window) reaches Gemini.
-            if is_enrolled_for_this_pc() and not self._voice_verified:
+            # Run far-field AGC BEFORE SpeakerVerifier so quiet/distant speech
+            # (2–4 m away) is not dropped as silence before scoring or Gemini VAD.
+            if self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified:
                 return
+            boosted = self._mic_agc.process(indata)
             if self._speaker_verifier is not None:
-                if not self._speaker_verifier.allows(indata):
+                if not self._speaker_verifier.allows(boosted):
                     return
 
             if not self.ui.muted and not self._phone_active:
-                boosted = self._mic_agc.process(indata)
                 data = boosted.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,

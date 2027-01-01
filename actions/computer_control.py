@@ -255,18 +255,112 @@ def _clear_field() -> str:
     pyautogui.press("delete")
     return "Field cleared"
 
+def _focus_window_win32(title: str) -> tuple[bool, str]:
+    """Reliably find and focus any open Windows window by title or process name."""
+    import ctypes
+    from ctypes import wintypes
+
+    needle = (title or "").strip().lower()
+    if not needle:
+        return False, "No window title specified."
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    candidates: list[tuple[int, int, str]] = []  # (score, hwnd, win_title)
+
+    # Resolve process name fragments using psutil if available
+    pid_names: dict[int, str] = {}
+    try:
+        import psutil
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid_names[int(proc.info["pid"])] = str(proc.info.get("name") or "").lower()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def _enum_cb(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        wtitle = (buf.value or "").strip()
+        if not wtitle:
+            return True
+        wlow = wtitle.lower()
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pname = pid_names.get(int(pid.value), "")
+
+        score = 0
+        if needle == wlow:
+            score = 100
+        elif needle in wlow:
+            score = 80
+        elif needle in pname:
+            score = 65
+        else:
+            tokens = [t for t in needle.split() if len(t) >= 2]
+            if tokens and all(t in wlow or t in pname for t in tokens):
+                score = 55
+        if score > 0:
+            candidates.append((score, int(hwnd), wtitle))
+        return True
+
+    user32.EnumWindows(_enum_cb, 0)
+    if not candidates:
+        return False, f"No open window matching '{title}' was found."
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, hwnd, matched_title = candidates[0]
+
+    try:
+        # Restore if minimized (SW_RESTORE = 9)
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+
+        # Bypass Windows foreground lock cleanly via AttachThreadInput
+        fg = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = False
+        attached_tgt = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and tgt_tid != cur_tid:
+                attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached_tgt:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+        time.sleep(0.25)
+        return True, matched_title
+    except Exception as e:
+        return False, f"Failed to focus '{matched_title}': {e}"
+
+
 def _focus_window(title: str) -> str:
     os_name = _get_os()
 
     if os_name == "windows":
         try:
-            script = f'(New-Object -ComObject WScript.Shell).AppActivate("{title}")'
-            subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, timeout=5, **_WIN_HIDE,
-            )
-            time.sleep(0.3)
-            return f"Focused window: {title}"
+            ok, info = _focus_window_win32(title)
+            if ok:
+                return f"Focused window: {info}"
+            return info
         except Exception as e:
             return f"focus_window (Windows) failed: {e}"
 

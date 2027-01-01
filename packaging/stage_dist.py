@@ -96,7 +96,7 @@ def main() -> int:
 
     # Verify core bundled assets exist either next to exe or in _internal
     internal = DIST_DIR / "_internal"
-    for rel in ("core/face_model.obj", "core/prompt.txt", "dashboard/static/app.html"):
+    for rel in ("core/face_model.obj", "core/prompt.txt", "core/chief_logo.png", "dashboard/static/app.html"):
         if not ((DIST_DIR / rel).is_file() or (internal / rel).is_file()):
             print(f"[stage_dist] ERROR: Bundled asset missing from dist: {rel}", file=sys.stderr)
             return 1

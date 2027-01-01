@@ -276,7 +276,11 @@ def open_app(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "open_app",
-    "description": "Opens any application on the computer. Use this whenever the user asks to open, launch, or start any app, website, or program. Always call this tool — never just say you opened it.",
+    "description": (
+        "Opens any application or game on the computer. Use this ONLY when the user explicitly asks to "
+        "open, launch, or start an app, website, or program. NEVER call open_app to close, quit, exit, "
+        "stop, or kill any app or game — ALWAYS call close_app for closing."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {

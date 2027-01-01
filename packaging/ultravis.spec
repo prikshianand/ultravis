@@ -7,6 +7,7 @@ ROOT = Path(SPECPATH).resolve().parent
 datas = [
     (str(ROOT / "core" / "prompt.txt"), "core"),
     (str(ROOT / "core" / "face_model.obj"), "core"),
+    (str(ROOT / "core" / "chief_logo.png"), "core"),
     (str(ROOT / "core" / "models"), "core/models"),
     (str(ROOT / "dashboard" / "static"), "dashboard/static"),
     (str(ROOT / "config" / "jarvis.ico"), "config"),

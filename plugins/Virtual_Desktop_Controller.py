@@ -492,8 +492,9 @@ async def _spotify_play(query=""):
     for session in manager.get_sessions():
         if "spotify" in (session.source_app_user_model_id or "").casefold():
             if query:
+                clean_q = " ".join(str(query).replace("+", " ").split())
                 # Spotify receives the URI without activating its window in this plugin.
-                os.startfile("spotify:search:" + urllib.parse.quote(query))
+                os.startfile("spotify:search:" + urllib.parse.quote(clean_q, safe=""))
                 await asyncio.sleep(2.0)
             await session.try_play_async()
             return "Spotify playback started in the background."

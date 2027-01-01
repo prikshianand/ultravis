@@ -93,7 +93,7 @@ DEFAULT_THRESHOLD = DEFAULT_THRESHOLD_SPECTRAL
 DEFAULT_GRACE_SECONDS = 1.6    # tight single-utterance window; instantly relocks on mismatch
 MIN_WINDOW_SECONDS = 0.75      # minimum speech buffered before scoring
 WINDOW_SECONDS = 1.8           # rolling window scored by verifier
-SPEECH_RMS_MIN = 0.0025        # low floor so distant speech (1-4 m) is captured
+SPEECH_RMS_MIN = 0.0012        # very low floor so distant speech (2-5 m) is captured
 # Spectral MFCC pitch-delta guard (indices 60:62 hold normalized median/mean F0)
 PITCH_DIFF_MAX = 0.050
 
@@ -670,6 +670,7 @@ class SpeakerVerifier:
         self._owner_name: str = "Owner"
 
         self._ready = False
+        self._enabled = True
         self._failed_reason: str | None = None
         self._verified_until = 0.0
         self._last_score = 0.0
@@ -768,12 +769,26 @@ class SpeakerVerifier:
         self._thread = None
         self._ready = False
 
+    def set_enabled(self, enabled: bool) -> None:
+        """Enable/disable live owner-voice enforcement without deleting the voiceprint."""
+        self._enabled = bool(enabled)
+        if not self._enabled:
+            self._emit_status("open", 1.0)
+        else:
+            self._verified_until = 0.0
+            self._emit_status("locked", 0.0)
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
     def allows(self, indata: np.ndarray) -> bool:
         """
         Non-blocking gate called from the real-time microphone callback.
+        When Owner Lock is disabled (`_enabled=False`), all voices pass freely.
         Stays LOCKED while active until the enrolled owner's voice matches.
         """
-        if not self._ready or self._voiceprint is None:
+        if not self._enabled or not self._ready or self._voiceprint is None:
             return True
 
         try:
@@ -785,6 +800,8 @@ class SpeakerVerifier:
         return time.monotonic() < self._verified_until
 
     def _emit_status(self, status: str, score: float) -> None:
+        if not self._enabled and status == "rejected":
+            return
         if self._on_status:
             try:
                 self._on_status(status, score)

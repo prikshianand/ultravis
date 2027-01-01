@@ -251,10 +251,16 @@ def _restore_foreground(hwnd: int):
         pass
 
 
+def _clean_spotify_query(query: str) -> str:
+    """Normalize search text so 'Kali+Hoody' or extra whitespace always becomes 'Kali Hoody'."""
+    return " ".join(re.sub(r"[+]+", " ", str(query or "")).split())
+
+
 def _navigate_spotify_search_bg(query: str, prev_hwnd: int):
     """Ask Spotify to open a search view via --uri without keeping focus away from user's tab."""
     exe = _find_spotify_exe()
-    uri = f"spotify:search:{urllib.parse.quote(query)}"
+    clean_q = _clean_spotify_query(query)
+    uri = f"spotify:search:{urllib.parse.quote(clean_q, safe='')}"
     try:
         if exe:
             si = subprocess.STARTUPINFO()
@@ -473,7 +479,7 @@ def _play_uri(uri):
 def run(parameters=None, **kwargs):
     params = parameters or {}
     action = str(params.get("action", "")).strip().lower()
-    query = str(params.get("query", "")).strip()
+    query = _clean_spotify_query(str(params.get("query", "")))
     content_type = str(params.get("content_type", "track")).strip().lower()
     value = str(params.get("value", "")).strip()
 
