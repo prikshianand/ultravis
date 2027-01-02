@@ -265,24 +265,26 @@ class VoiceRecognitionBox(QDialog):
             f"background: {_C.PANEL}; border: 1px solid {_C.BORDER_B}; border-radius: 4px;"
         )
         box_lay = QVBoxLayout(box)
-        box_lay.setContentsMargins(12, 10, 12, 10)
-        box_lay.setSpacing(6)
+        box_lay.setContentsMargins(14, 12, 14, 12)
+        box_lay.setSpacing(8)
 
         self._step_lbl = QLabel("STEP 1 OF 3 — READ ALOUD:")
         self._step_lbl.setFont(_mono(8, bold=True))
-        self._step_lbl.setStyleSheet(f"color: {_C.ACC};")
+        self._step_lbl.setMinimumHeight(18)
+        self._step_lbl.setStyleSheet(f"color: {_C.ACC}; border: none;")
         box_lay.addWidget(self._step_lbl)
 
         self._phrase_lbl = QLabel(_PHRASES[0])
         self._phrase_lbl.setWordWrap(True)
+        self._phrase_lbl.setMinimumHeight(28)
         self._phrase_lbl.setFont(_display(10))
-        self._phrase_lbl.setStyleSheet(f"color: {_C.WHITE};")
+        self._phrase_lbl.setStyleSheet(f"color: {_C.WHITE}; border: none;")
         box_lay.addWidget(self._phrase_lbl)
 
         self._sample_dots = QLabel("○ Sample 1     ○ Sample 2     ○ Sample 3")
         self._sample_dots.setFont(_mono(8))
         self._sample_dots.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._sample_dots.setStyleSheet(f"color: {_C.TEXT_DIM};")
+        self._sample_dots.setStyleSheet(f"color: {_C.TEXT_DIM}; border: none;")
         box_lay.addWidget(self._sample_dots)
         root.addWidget(box)
 
@@ -313,7 +315,13 @@ class VoiceRecognitionBox(QDialog):
         root.addLayout(rec_row)
 
         # Status / Test Result Banner
-        self._status_lbl = QLabel("READY — Click RECORD SAMPLE to start your voice test.")
+        # Match active mic name in status hint on start
+        try:
+            from memory.config_manager import get_input_device
+            _cur_mic = get_input_device() or "System default"
+        except Exception:
+            _cur_mic = "System default"
+        self._status_lbl = QLabel(f"READY — Mic: {_cur_mic}")
         self._status_lbl.setWordWrap(True)
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._status_lbl.setFont(_mono(8, bold=True))
@@ -481,8 +489,18 @@ class VoiceRecognitionBox(QDialog):
             self._level_sig.emit(level)
             self._progress_sig.emit(int(min(100, (captured / max(1, total_samples)) * 100)))
 
+        def _resolve_selected_mic():
+            try:
+                from memory.config_manager import get_input_device
+                from core import audio_devices
+                mic_name = get_input_device()
+                return audio_devices.resolve(mic_name, "input") if mic_name else None
+            except Exception:
+                return None
+
+        dev = _resolve_selected_mic()
         try:
-            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=_cb):
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", device=dev, callback=_cb):
                 deadline = time.monotonic() + duration
                 while time.monotonic() < deadline and captured < total_samples:
                     time.sleep(0.05)
@@ -491,6 +509,21 @@ class VoiceRecognitionBox(QDialog):
             self._progress_sig.emit(100)
             on_finish(audio)
         except Exception:
+            if dev is not None:
+                try:
+                    chunks.clear()
+                    captured = 0
+                    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", device=None, callback=_cb):
+                        deadline = time.monotonic() + duration
+                        while time.monotonic() < deadline and captured < total_samples:
+                            time.sleep(0.05)
+                    audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+                    self._level_sig.emit(0)
+                    self._progress_sig.emit(100)
+                    on_finish(audio)
+                    return
+                except Exception:
+                    pass
             self._level_sig.emit(0)
             self._progress_sig.emit(0)
             on_finish(None)

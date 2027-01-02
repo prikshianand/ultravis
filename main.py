@@ -1314,6 +1314,8 @@ class JarvisLive:
     def _on_owner_lock_changed(self, enabled: bool) -> None:
         """Toggle owner-only voice lock live without deleting the stored voiceprint."""
         self._owner_lock_enabled = bool(enabled)
+        if self._owner_lock_enabled and is_enrolled_for_this_pc() and self._speaker_verifier is None:
+            self._reload_speaker_verifier()
         if self._speaker_verifier is not None:
             try:
                 self._speaker_verifier.set_enabled(self._owner_lock_enabled)
@@ -1323,7 +1325,13 @@ class JarvisLive:
             self._voice_verified = True
             self.ui.write_log("SYS: Owner Lock OFF — accepting commands from any voice.")
         else:
-            self._voice_verified = not is_enrolled_for_this_pc()
+            # Keep the mic stream feeding SpeakerVerifier.allows() so the owner
+            # is recognized live while bystanders are rejected. Only hard-block
+            # if there is no active verifier available.
+            if self._speaker_verifier is not None and self._speaker_verifier.active:
+                self._voice_verified = True
+            else:
+                self._voice_verified = not is_enrolled_for_this_pc()
             self.ui.write_log("SYS: Owner Lock ON — only enrolled owner's voice is accepted.")
 
     def _on_speaker_verify_status(self, status: str, score: float) -> None:
@@ -1995,9 +2003,22 @@ class JarvisLive:
             # ── Mark LV: Speaker verification (voice-only gate) ─────────────
             # Run far-field AGC BEFORE SpeakerVerifier so quiet/distant speech
             # (2–4 m away) is not dropped as silence before scoring or Gemini VAD.
-            if self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified:
+            # When SpeakerVerifier is active, ALWAYS feed audio through it so
+            # toggling Voice Lock ON never deadlocks the microphone stream.
+            if self._emergency_mode:
+                return
+            verifier_active = (self._speaker_verifier is not None and self._speaker_verifier.active)
+            if self._owner_lock_enabled and is_enrolled_for_this_pc() and not self._voice_verified and not verifier_active:
                 return
             boosted = self._mic_agc.process(indata)
+            # Feed the live mic level to the HUD so the user always sees whether
+            # their microphone is picking up sound, even while Voice Lock is
+            # verifying the speaker.
+            if not self.ui.muted and not self._phone_active:
+                try:
+                    self.ui.set_audio_level(_pcm_level(boosted))
+                except Exception:
+                    pass
             if self._speaker_verifier is not None:
                 if not self._speaker_verifier.allows(boosted):
                     return
@@ -2008,13 +2029,6 @@ class JarvisLive:
                     self.out_queue.put_nowait,
                     {"data": data, "mime_type": "audio/pcm"}
                 )
-                # Feed the live mic level to the HUD so the waveform reacts to
-                # the user's actual voice while listening. Purely cosmetic — any
-                # failure here must never disturb the mic.
-                try:
-                    self.ui.set_audio_level(_pcm_level(boosted))
-                except Exception:
-                    pass
 
         try:
             def _open_mic(dev):

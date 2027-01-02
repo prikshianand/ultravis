@@ -6,8 +6,8 @@ Dialogs:
   • GmailSetupDialog       — One-time Gmail setup popup (if password/phone exist without Gmail)
   • EmergencyAccessDialog  — Password -> WhatsApp notice + Gmail 6-digit OTP -> Owner decision
   • ChangePasswordDialog   — Reset via Earlier Password OR Phone Number -> 6-digit Gmail OTP required
-  • ChangePhoneDialog      — Change owner phone number (requires current password)
-  • ChangeGmailDialog      — Change memorized owner Gmail (requires current password)
+  • ChangePhoneDialog      — Change owner phone number (current password + 6-digit Gmail OTP)
+  • ChangeGmailDialog      — Change memorized owner Gmail (current password + 6-digit Gmail OTP)
   • NotificationConfigDialog — Configure Twilio WhatsApp/SMS, ntfy.sh, and Gmail SMTP App Password
 """
 from __future__ import annotations
@@ -31,6 +31,7 @@ from core.emergency_access import (
     ApprovalRequest,
     change_owner_gmail_with_otp,
     change_owner_phone,
+    change_owner_phone_with_otp,
     change_password_with_otp,
     emergency_manager,
     get_owner_gmail,
@@ -746,7 +747,8 @@ class ChangePasswordDialog(QDialog):
 # ─────────────────────────────────────────────────────────────────────────────
 
 class ChangePhoneDialog(QDialog):
-    """Update the owner's WhatsApp / SMS confirmation phone number."""
+    """Update the owner's WhatsApp / SMS confirmation phone number strictly
+    AFTER verifying the current password and a 6-digit OTP sent to Gmail."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -757,12 +759,13 @@ class ChangePhoneDialog(QDialog):
             | Qt.WindowType.WindowTitleHint
             | Qt.WindowType.WindowCloseButtonHint
         )
-        self.setFixedWidth(440)
+        self.setFixedWidth(460)
         self.setStyleSheet(_base_stylesheet())
+        self._otp_sent = False
 
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 18, 16)
-        v.setSpacing(10)
+        v.setSpacing(9)
 
         title = QLabel("📱  CHANGE PHONE NUMBER")
         title.setFont(_display(12))
@@ -771,7 +774,13 @@ class ChangePhoneDialog(QDialog):
 
         cur_phone = get_owner_phone()
         cur_txt = f"Current phone: {mask_phone(cur_phone)}" if cur_phone else "Current phone: Not set"
-        hint = QLabel(f"{cur_txt}\nEnter your current password to update the owner WhatsApp / SMS number.")
+        gm = get_owner_gmail()
+        gm_txt = mask_email(gm) if gm else "NOT SET — configure in Settings -> Change Gmail"
+        hint = QLabel(
+            f"{cur_txt}\n"
+            f"Verify your current password, then enter the ONE-TIME 6-digit OTP "
+            f"sent to your memorized Gmail ({gm_txt}) before updating."
+        )
         hint.setWordWrap(True)
         hint.setFont(_mono(7))
         hint.setStyleSheet(f"color: {_C.TEXT_DIM};")
@@ -784,6 +793,24 @@ class ChangePhoneDialog(QDialog):
         pw_row, self._pw_inp = _make_pw_row("Enter current password")
         v.addLayout(pw_row)
 
+        self._send_btn = QPushButton("✉  SEND 6-DIGIT OTP TO MEMORIZED GMAIL")
+        self._send_btn.setFont(_mono(8, bold=True))
+        self._send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send_btn.setStyleSheet(_primary_btn_style(_C.AMBER, "#30220a"))
+        self._send_btn.clicked.connect(self._send_otp)
+        v.addWidget(self._send_btn)
+
+        lbl_otp = QLabel("ONE-TIME 6-DIGIT GMAIL OTP")
+        lbl_otp.setFont(_mono(7, bold=True))
+        lbl_otp.setStyleSheet(f"color: {_C.PRI};")
+        v.addWidget(lbl_otp)
+        self._otp_inp = QLineEdit()
+        self._otp_inp.setPlaceholderText("Enter 6-digit OTP from Gmail")
+        self._otp_inp.setMaxLength(6)
+        self._otp_inp.setFont(_mono(9, bold=True))
+        self._otp_inp.setEnabled(False)
+        v.addWidget(self._otp_inp)
+
         lbl_ph = QLabel("NEW WHATSAPP / SMS PHONE NUMBER")
         lbl_ph.setFont(_mono(7, bold=True))
         lbl_ph.setStyleSheet(f"color: {_C.PRI};")
@@ -791,6 +818,7 @@ class ChangePhoneDialog(QDialog):
         self._phone_inp = QLineEdit()
         self._phone_inp.setPlaceholderText("With country code, e.g. +919876543210")
         self._phone_inp.setFont(_mono(9))
+        self._phone_inp.setEnabled(False)
         v.addWidget(self._phone_inp)
 
         self._status = QLabel("")
@@ -799,23 +827,57 @@ class ChangePhoneDialog(QDialog):
         v.addWidget(self._status)
 
         row = QHBoxLayout()
+        cfg_btn = QPushButton("⚙ GMAIL OTP SETUP")
+        cfg_btn.setFont(_mono(7, bold=True))
+        cfg_btn.clicked.connect(lambda: NotificationConfigDialog(self).exec())
+        row.addWidget(cfg_btn)
         row.addStretch()
         cancel_btn = QPushButton("CANCEL")
         cancel_btn.setFont(_mono(8, bold=True))
         cancel_btn.clicked.connect(self.reject)
         row.addWidget(cancel_btn)
 
-        save_btn = QPushButton("UPDATE PHONE")
-        save_btn.setFont(_mono(8, bold=True))
-        save_btn.setStyleSheet(_primary_btn_style(_C.ACC, "#0a3328"))
-        save_btn.clicked.connect(self._save)
-        row.addWidget(save_btn)
+        self._save_btn = QPushButton("VERIFY OTP & UPDATE")
+        self._save_btn.setFont(_mono(8, bold=True))
+        self._save_btn.setStyleSheet(_primary_btn_style(_C.ACC, "#0a3328"))
+        self._save_btn.setEnabled(False)
+        self._save_btn.clicked.connect(self._save)
+        row.addWidget(self._save_btn)
         v.addLayout(row)
 
+    def _send_otp(self) -> None:
+        if not is_gmail_configured():
+            self._status.setStyleSheet(f"color: {_C.RED};")
+            self._status.setText("No owner Gmail saved yet. Open Settings -> Change Gmail first.")
+            return
+        if is_password_configured() and not verify_password(self._pw_inp.text()):
+            self._status.setStyleSheet(f"color: {_C.RED};")
+            self._status.setText("Current password is incorrect.")
+            return
+        ok, msg = send_gmail_otp(
+            purpose="change_phone",
+            detail="Request to change the owner WhatsApp / SMS phone number.",
+        )
+        if not ok:
+            self._status.setStyleSheet(f"color: {_C.RED};")
+            self._status.setText(msg)
+            return
+        self._otp_sent = True
+        self._otp_inp.setEnabled(True)
+        self._phone_inp.setEnabled(True)
+        self._save_btn.setEnabled(True)
+        self._status.setStyleSheet(f"color: {_C.ACC};")
+        self._status.setText(msg + " Enter the 6-digit OTP and your new phone number.")
+
     def _save(self) -> None:
-        pw = self._pw_inp.text()
-        phone = self._phone_inp.text().strip()
-        ok, msg = change_owner_phone(phone, current_password=pw, require_password=True)
+        if not self._otp_sent:
+            self._status.setStyleSheet(f"color: {_C.RED};")
+            self._status.setText("Send and verify the 6-digit Gmail OTP first.")
+            return
+        ok, msg = change_owner_phone_with_otp(
+            self._otp_inp.text().strip(),
+            self._phone_inp.text().strip(),
+        )
         if not ok:
             self._status.setStyleSheet(f"color: {_C.RED};")
             self._status.setText(msg)

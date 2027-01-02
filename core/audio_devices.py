@@ -86,7 +86,7 @@ _chosen_api: dict = {"input": None, "output": None}
 # DirectSound for the microphone and MME for the speakers — a split that no
 # amount of reasoning would have produced.
 _PREFERRED_APIS = {
-    "Windows": ("directsound", "mme", "wasapi"),
+    "Windows": ("mme", "directsound", "wasapi"),
     # macOS has only Core Audio, so there is nothing to disambiguate.
     "Darwin":  ("core audio",),
     # PulseAudio/PipeWire present one clean endpoint per device; raw ALSA
@@ -173,19 +173,25 @@ def _transport_works(idx: int, kind: str, api_key) -> bool:
     return ok
 
 
+def _is_nvidia_broadcast(name: str) -> bool:
+    low = (name or "").lower()
+    return "nvidia broadcast" in low or "rtx-audio" in low or "rtx voice" in low
+
+
 def _display_name(name: str, devices) -> str:
     """MME truncates device names to 31 characters, so the API that actually
     carries the audio may not be the one that can spell. If another host API
     knows a longer name that starts with this one, show that instead — the user
     reads 'Realtek HD Audio 2nd output (Realtek(R) Audio)' while the stream runs
     on the endpoint called 'Realtek HD Audio 2nd output (Re'."""
-    if len(name) < 30:
-        return name
     best = name
-    for dev in devices:
-        other = (dev.get("name") or "").strip()
-        if len(other) > len(best) and other.startswith(name):
-            best = other
+    if len(name) >= 30:
+        for dev in devices:
+            other = (dev.get("name") or "").strip()
+            if len(other) > len(best) and other.startswith(name):
+                best = other
+    if "rtx-audio" in best.lower() and "nvidia broadcast" not in best.lower():
+        best = f"{best} [NVIDIA Broadcast]"
     return best
 
 # The rates the app opens its streams at. Defaults match main.py; main.py calls
@@ -308,6 +314,19 @@ def _query() -> dict[str, list[str]]:
                 _chosen_api[kind] = api_filter
                 out[kind] = [_display_name(n, devices) for _i, n in found]
                 break
+            # Ensure NVIDIA Broadcast / RTX-Audio virtual device appears if
+            # Windows exposes it on a usable API missed by the primary pick.
+            if not any(_is_nvidia_broadcast(n) for n in out[kind]):
+                chan = "max_input_channels" if kind == "input" else "max_output_channels"
+                for idx, dev in enumerate(devices):
+                    nm = (dev.get("name") or "").strip()
+                    if not nm or dev.get(chan, 0) <= 0 or not _is_nvidia_broadcast(nm):
+                        continue
+                    if _usable(idx, kind):
+                        disp = _display_name(nm, devices)
+                        if disp not in out[kind]:
+                            out[kind].append(disp)
+                        break
             if out[kind]:
                 print(f"[Audio] {kind}: using "
                       f"{_chosen_api[kind] or 'any host API'} "
@@ -399,17 +418,25 @@ def resolve(name: str, kind: str):
         # not always the one that can spell: MME truncates names to 31 characters
         # while DirectSound and WASAPI do not, so the name shown in the picker
         # can be longer than the name of the endpoint it actually opens.
+        wanted_raw = (wanted.replace("[NVIDIA Broadcast]", "").strip() or wanted)
+        want_nv = _is_nvidia_broadcast(wanted)
         for api_filter in orders:
             partial = None
+            nv_match = None
             for idx, dev_name in _candidates(api_filter):
-                if dev_name == wanted:
+                if dev_name == wanted or dev_name == wanted_raw:
                     if _usable(idx, kind):
                         return idx
                     continue
-                if partial is None and (dev_name.startswith(wanted[:24])
-                                        or wanted.startswith(dev_name[:24])):
+                if want_nv and _is_nvidia_broadcast(dev_name) and nv_match is None:
+                    if _usable(idx, kind):
+                        nv_match = idx
+                if partial is None and (dev_name.startswith(wanted_raw[:24])
+                                        or wanted_raw.startswith(dev_name[:24])):
                     if _usable(idx, kind):
                         partial = idx
+            if nv_match is not None:
+                return nv_match
             if partial is not None:
                 return partial
 

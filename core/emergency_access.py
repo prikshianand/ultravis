@@ -392,6 +392,7 @@ def send_gmail_otp(
     label_map = {
         "password_reset": "PASSWORD RESET",
         "change_gmail": "CHANGE GMAIL",
+        "change_phone": "CHANGE PHONE NUMBER",
         "restricted_task": "RESTRICTED TASK",
         "emergency_access": "EMERGENCY ACCESS",
     }
@@ -508,6 +509,27 @@ def change_owner_phone(
     cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
     save_config(cfg, path)
     return True, f"Owner phone updated to {mask_phone(norm_phone)}."
+
+
+def change_owner_phone_with_otp(
+    otp_code: str,
+    new_phone: str,
+    path: Path = EMERGENCY_CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Update the owner's WhatsApp/SMS phone number ONLY after verifying a
+    6-digit OTP sent to the memorized owner Gmail."""
+    ok_phone, norm_phone = validate_phone(new_phone)
+    if not ok_phone:
+        return False, norm_phone
+    ok_otp, msg_otp = verify_gmail_otp("change_phone", otp_code)
+    if not ok_otp:
+        return False, msg_otp
+
+    cfg = load_config(path)
+    cfg["owner_phone"] = norm_phone
+    cfg["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    save_config(cfg, path)
+    return True, f"OTP verified — Owner phone updated to {mask_phone(norm_phone)}."
 
 
 def save_notification_config(

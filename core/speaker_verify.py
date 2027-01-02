@@ -87,15 +87,15 @@ def _migrate_legacy_voiceprint() -> None:
 _migrate_legacy_voiceprint()
 
 SAMPLE_RATE = 16000
-DEFAULT_THRESHOLD_RESEMBLYZER = 0.72
-DEFAULT_THRESHOLD_SPECTRAL = 0.75
+DEFAULT_THRESHOLD_RESEMBLYZER = 0.70
+DEFAULT_THRESHOLD_SPECTRAL = 0.72
 DEFAULT_THRESHOLD = DEFAULT_THRESHOLD_SPECTRAL
-DEFAULT_GRACE_SECONDS = 1.6    # tight single-utterance window; instantly relocks on mismatch
-MIN_WINDOW_SECONDS = 0.75      # minimum speech buffered before scoring
+DEFAULT_GRACE_SECONDS = 4.0    # keeps owner unlocked across natural pauses
+MIN_WINDOW_SECONDS = 0.55      # faster owner unlock on short commands
 WINDOW_SECONDS = 1.8           # rolling window scored by verifier
-SPEECH_RMS_MIN = 0.0012        # very low floor so distant speech (2-5 m) is captured
+SPEECH_RMS_MIN = 0.0010        # very low floor so distant speech (2-5 m) is captured
 # Spectral MFCC pitch-delta guard (indices 60:62 hold normalized median/mean F0)
-PITCH_DIFF_MAX = 0.050
+PITCH_DIFF_MAX = 0.060
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -586,7 +586,7 @@ def score_embedding(
 
     if engine == "spectral_mfcc" and emb.shape[0] >= 64 and voiceprint.shape[0] >= 64:
         mfcc_sim = cosine_similarity(emb[:20], voiceprint[:20])
-        mfcc_min = max(0.68, threshold - 0.03)
+        mfcc_min = max(0.68, min(0.80, threshold - 0.03))
         if mfcc_sim < mfcc_min:
             return False, min(score, mfcc_sim), f"vocal-tract mismatch ({mfcc_sim:.2f} < {mfcc_min:.2f})"
 
@@ -888,9 +888,6 @@ class SpeakerVerifier:
                         self._log(f"[VOICE-ID] Verified '{self._owner_name}' (score={score:.2f}) — unlocked.")
                     self._emit_status("verified", score)
                 else:
-                    # IMMEDIATELY re-lock and clear buffer — never let a bystander
-                    # ride the tail of the owner's grace window.
-                    self._verified_until = 0.0
                     buf_rms = float(np.sqrt(np.mean(buf * buf))) if buf.size else 0.0
                     has_voiced_pitch = True
                     if self._engine == "spectral_mfcc" and emb.shape[0] >= 64:
@@ -905,6 +902,9 @@ class SpeakerVerifier:
                         # without announcing "I only respond to my owner's voice."
                         reject_streak = 0
                         continue
+                    # Real speech mismatch: immediately re-lock so bystanders
+                    # cannot ride the tail of the owner's grace window.
+                    self._verified_until = 0.0
                     reject_streak += 1
                     self._log(
                         f"[VOICE-ID] Rejected bystander voice (score={score:.2f} < {self.threshold:.2f}, {reason}, streak={reject_streak})."

@@ -1,77 +1,5 @@
 [
   {
-    "title": "Zinda",
-    "artist": "Shankar-Ehsaan-Loy",
-    "album": "Bhaag Milkha Bhaag (Original Motion Picture Soundtrack)",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-22 22:00:59"
-  },
-  {
-    "title": "MONTAGEM URANIUM",
-    "artist": "ZAYLO",
-    "album": "MONTAGEM URANIUM",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-23 19:35:17"
-  },
-  {
-    "title": "new Renault Duster strong hybrid E-Tech 160 : power comes from inside",
-    "artist": "Renault India",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-23 22:02:32"
-  },
-  {
-    "title": "ज़िंदगी में पहली बार पिया Diesel 🤤⛽️ Next Level Road Trip with XUV7XO 🔥",
-    "artist": "Arun Panwar",
-    "album": "",
-    "source": "CHROME",
-    "status": "PLAYING",
-    "timestamp": "2026-12-23 22:02:53"
-  },
-  {
-    "title": "MONTAGEM URANIUM - Slowed",
-    "artist": "ZAYLO",
-    "album": "MONTAGEM URANIUM",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-25 00:46:04"
-  },
-  {
-    "title": "ज़िंदगी में पहली बार पिया Diesel 🤤⛽️ Next Level Road Trip with XUV7XO 🔥",
-    "artist": "Arun Panwar",
-    "album": "",
-    "source": "CHROME",
-    "status": "PAUSED",
-    "timestamp": "2026-12-25 00:49:52"
-  },
-  {
-    "title": "MONTAGEM URANIUM - Slowed",
-    "artist": "ZAYLO",
-    "album": "MONTAGEM URANIUM",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-25 09:24:17"
-  },
-  {
-    "title": "ULTRA BEEPER FUNK",
-    "artist": "PhandeoOn",
-    "album": "ULTRA BEEPER FUNK",
-    "source": "SPOTIFY",
-    "status": "PAUSED",
-    "timestamp": "2026-12-25 14:45:24"
-  },
-  {
-    "title": "Kaali Hoodie",
-    "artist": "Sidhu Moose Wala",
-    "album": "Kaali Hoodie",
-    "source": "SPOTIFY",
-    "status": "PLAYING",
-    "timestamp": "2026-12-25 15:41:22"
-  },
-  {
     "title": "Hum Mar Jayenge",
     "artist": "Tulsi Kumar",
     "album": "Aashiqui 2",
@@ -398,5 +326,77 @@
     "source": "SPOTIFY",
     "status": "PLAYING",
     "timestamp": "2027-01-01 20:09:33"
+  },
+  {
+    "title": "Zinda",
+    "artist": "Shankar-Ehsaan-Loy",
+    "album": "Bhaag Milkha Bhaag (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 11:52:35"
+  },
+  {
+    "title": "Ram Siya Ram (From \"Adipurush\")",
+    "artist": "Sachet-Parampara",
+    "album": "Ram Siya Ram (From \"Adipurush\")",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:05:14"
+  },
+  {
+    "title": "Dangal",
+    "artist": "Pritam",
+    "album": "Dangal (Original Motion Picture Soundtrack)",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:10:07"
+  },
+  {
+    "title": "Jai Jai Shivshankar (From \"War\")",
+    "artist": "Vishal-Shekhar",
+    "album": "YRF Top 10 - Nightout Sounds",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:22:47"
+  },
+  {
+    "title": "LISTEN NOW",
+    "artist": "Sidhu Moose Wala",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:28:25"
+  },
+  {
+    "title": "Our Census, Our Development",
+    "artist": "Ministry of Home Affairs",
+    "album": "",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:28:54"
+  },
+  {
+    "title": "Pal",
+    "artist": "Javed-Mohsin",
+    "album": "Pal",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:29:20"
+  },
+  {
+    "title": "Channa Mereya",
+    "artist": "Pritam",
+    "album": "Ae Dil Hai Mushkil (Original Motion Picture Soundtrack) [Deluxe Edition]",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:33:28"
+  },
+  {
+    "title": "Mast Magan (From \"2 States)",
+    "artist": "Arijit Singh",
+    "album": "Love Dose Arijit Singh",
+    "source": "SPOTIFY",
+    "status": "PLAYING",
+    "timestamp": "2027-01-02 12:38:17"
   }
 ]

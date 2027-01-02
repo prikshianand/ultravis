@@ -5919,12 +5919,13 @@ class AudioDeviceOverlay(_HudOverlay):
     webcam'."""
 
     picked = pyqtSignal()      # emitted after Apply, when something changed
-    _OW = 460
+    _OW = 540
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, assistant_name: str = "ULTRAVIS"):
         super().__init__(parent)
         from core.audio_devices import list_devices, DEFAULT_LABEL
         from memory.config_manager import get_input_device, get_output_device
+        _name = (assistant_name or "ULTRAVIS").strip().upper()
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -5983,10 +5984,10 @@ class AudioDeviceOverlay(_HudOverlay):
             lay.addWidget(box)
             return box
 
-        self._in_box  = _row("MICROPHONE — what JARVIS hears you with",
+        self._in_box  = _row(f"MICROPHONE — what {_name} hears you with",
                              "input", get_input_device())
         lay.addSpacing(4)
-        self._out_box = _row("SPEAKERS — what JARVIS talks through",
+        self._out_box = _row(f"SPEAKERS — what {_name} talks through",
                              "output", get_output_device())
 
         note = QLabel("Applying reconnects the session. Your conversation is kept.")
@@ -6134,7 +6135,9 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT JARVIS REMEMBERS")
+        _win = self.window()
+        _active_name = "SPIDERVIS" if getattr(_win, "_spider_mode", False) else (getattr(_win, "_assistant_name", "ULTRAVIS") or "ULTRAVIS").upper()
+        hdr = QLabel(f"🧠  WHAT {_active_name} REMEMBERS")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -8785,24 +8788,25 @@ class MainWindow(QMainWindow):
         w.hide()
 
         outer = QVBoxLayout(w)
-        outer.setContentsMargins(18, 14, 18, 16)
-        outer.setSpacing(12)
+        outer.setContentsMargins(24, 18, 24, 20)
+        outer.setSpacing(14)
 
         # Modal header bar
         hdr_row = QHBoxLayout()
         hdr = QLabel("◈  ULTRAVIS SETTINGS")
-        hdr.setFont(_display_font(12, bold=True, spacing=1.6))
+        hdr.setFont(_display_font(14, bold=True, spacing=1.8))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
+        self._settings_hdr_lbl = hdr
         hdr_row.addWidget(hdr)
         hdr_row.addStretch()
         close_btn = QPushButton("✕")
-        close_btn.setFixedSize(28, 28)
-        close_btn.setFont(_mono_font(10, bold=True))
+        close_btn.setFixedSize(32, 32)
+        close_btn.setFont(_mono_font(11, bold=True))
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setStyleSheet(f"""
             QPushButton {{
                 background: rgba(255, 59, 92, 0.14); color: {C.RED};
-                border: 1px solid {C.RED}; border-radius: 14px;
+                border: 1px solid {C.RED}; border-radius: 16px;
             }}
             QPushButton:hover {{ background: rgba(255, 59, 92, 0.30); color: {C.WHITE}; }}
         """)
@@ -8817,7 +8821,7 @@ class MainWindow(QMainWindow):
 
         # 3-column categorized settings grid
         grid = QHBoxLayout()
-        grid.setSpacing(14)
+        grid.setSpacing(16)
 
         def _make_col(title: str) -> QVBoxLayout:
             card = QFrame()
@@ -8825,15 +8829,15 @@ class MainWindow(QMainWindow):
                 QFrame {{
                     background: rgba(10, 22, 34, 215);
                     border: 1px solid {C.BORDER};
-                    border-radius: 9px;
+                    border-radius: 10px;
                 }}
             """)
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(10, 10, 10, 10)
-            cl.setSpacing(6)
+            cl.setContentsMargins(14, 14, 14, 14)
+            cl.setSpacing(8)
             lbl = QLabel(title)
-            lbl.setFont(_mono_font(7, bold=True))
-            lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none; padding-bottom: 4px;")
+            lbl.setFont(_mono_font(9, bold=True))
+            lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none; padding-bottom: 6px;")
             cl.addWidget(lbl)
             grid.addWidget(card, stretch=1)
             return cl
@@ -8844,8 +8848,8 @@ class MainWindow(QMainWindow):
 
         # Column 1: Security & Access
         em_btn = QPushButton("🛡  EMERGENCY ACCESS")
-        em_btn.setFixedHeight(32)
-        em_btn.setFont(_mono_font(8, bold=True))
+        em_btn.setFixedHeight(38)
+        em_btn.setFont(_mono_font(9, bold=True))
         em_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         em_btn.setToolTip("Unlock non-voice controls using a one-time 6-digit OTP sent to memorized Gmail")
         em_btn.setStyleSheet(_BTN_STYLE_PRI)
@@ -8853,92 +8857,75 @@ class MainWindow(QMainWindow):
         col_sec.addWidget(em_btn)
 
         pw_btn = QPushButton("🔐  CHANGE PASSWORD")
-        pw_btn.setFixedHeight(30)
-        pw_btn.setFont(_mono_font(7, bold=True))
+        pw_btn.setFixedHeight(36)
+        pw_btn.setFont(_mono_font(9, bold=True))
         pw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         pw_btn.setToolTip("Change/reset password via earlier password or phone + 6-digit Gmail OTP")
         pw_btn.setStyleSheet(_BTN_STYLE_DIM)
         pw_btn.clicked.connect(self._open_change_password)
         col_sec.addWidget(pw_btn)
 
-        ph_btn = QPushButton("📱  CHANGE PHONE NUMBER")
-        ph_btn.setFixedHeight(30)
-        ph_btn.setFont(_mono_font(7, bold=True))
-        ph_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        ph_btn.setToolTip("Update owner WhatsApp / SMS number")
-        ph_btn.setStyleSheet(_BTN_STYLE_DIM)
-        ph_btn.clicked.connect(self._open_change_phone)
-        col_sec.addWidget(ph_btn)
-
         gm_btn = QPushButton("✉  CHANGE GMAIL")
-        gm_btn.setFixedHeight(30)
-        gm_btn.setFont(_mono_font(7, bold=True))
+        gm_btn.setFixedHeight(36)
+        gm_btn.setFont(_mono_font(9, bold=True))
         gm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         gm_btn.setToolTip("Update memorized owner Gmail for one-time 6-digit OTPs")
         gm_btn.setStyleSheet(_BTN_STYLE_DIM)
         gm_btn.clicked.connect(self._open_change_gmail)
         col_sec.addWidget(gm_btn)
-
-        remote_btn = QPushButton("◉  REMOTE CONTROL")
-        remote_btn.setFixedHeight(30)
-        remote_btn.setFont(_mono_font(7, bold=True))
-        remote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        remote_btn.setStyleSheet(_BTN_STYLE_PRI)
-        remote_btn.clicked.connect(self._open_remote)
-        col_sec.addWidget(remote_btn)
         col_sec.addStretch()
 
         # Column 2: AI & System
         api_btn = QPushButton("🔑  CHANGE API KEY")
-        api_btn.setFixedHeight(32)
-        api_btn.setFont(_mono_font(8, bold=True))
+        api_btn.setFixedHeight(38)
+        api_btn.setFont(_mono_font(9, bold=True))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         api_btn.setStyleSheet(_BTN_STYLE_PRI)
         api_btn.clicked.connect(self._open_change_api_key)
         col_sys.addWidget(api_btn)
 
         model_btn = QPushButton("✦  CHANGE GEMINI MODEL")
-        model_btn.setFixedHeight(30)
-        model_btn.setFont(_mono_font(7, bold=True))
+        model_btn.setFixedHeight(36)
+        model_btn.setFont(_mono_font(9, bold=True))
         model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         model_btn.setStyleSheet(_BTN_STYLE_PRI)
         model_btn.clicked.connect(self._open_change_gemini_model)
         col_sys.addWidget(model_btn)
 
         cust_btn = QPushButton("⚙  CUSTOMISE ASSISTANT")
-        cust_btn.setFixedHeight(30)
-        cust_btn.setFont(_mono_font(7, bold=True))
+        cust_btn.setFixedHeight(36)
+        cust_btn.setFont(_mono_font(9, bold=True))
         cust_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cust_btn.setStyleSheet(_BTN_STYLE_DIM)
         cust_btn.clicked.connect(self._open_customize)
         col_sys.addWidget(cust_btn)
 
         self._autostart_btn = QPushButton("◉  AUTO-START: OFF")
-        self._autostart_btn.setFixedHeight(30)
-        self._autostart_btn.setFont(_mono_font(7, bold=True))
+        self._autostart_btn.setFixedHeight(36)
+        self._autostart_btn.setFont(_mono_font(9, bold=True))
         self._autostart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._autostart_btn.clicked.connect(self._toggle_autostart)
         col_sys.addWidget(self._autostart_btn)
 
         fs_btn = QPushButton("⛶  FULLSCREEN  [F11]")
-        fs_btn.setFixedHeight(30)
-        fs_btn.setFont(_mono_font(7, bold=True))
+        fs_btn.setFixedHeight(36)
+        fs_btn.setFont(_mono_font(9, bold=True))
         fs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         fs_btn.setStyleSheet(_BTN_STYLE_DIM)
         fs_btn.clicked.connect(self._toggle_fullscreen)
         col_sys.addWidget(fs_btn)
 
         sc_btn = QPushButton("⊞  DESKTOP SHORTCUT")
-        sc_btn.setFixedHeight(30)
-        sc_btn.setFont(_mono_font(7, bold=True))
+        sc_btn.setFixedHeight(36)
+        sc_btn.setFont(_mono_font(9, bold=True))
         sc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         sc_btn.setStyleSheet(_BTN_STYLE_DIM)
         sc_btn.clicked.connect(self._create_desktop_shortcut)
         col_sys.addWidget(sc_btn)
 
         mem_btn = QPushButton("🧠  MEMORY")
-        mem_btn.setFixedHeight(30)
-        mem_btn.setFont(_mono_font(7, bold=True))
+        mem_btn.setFixedHeight(36)
+        mem_btn.setFont(_mono_font(9, bold=True))
         mem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         mem_btn.setStyleSheet(_BTN_STYLE_DIM)
         mem_btn.clicked.connect(self._open_memory_panel)
@@ -8947,75 +8934,51 @@ class MainWindow(QMainWindow):
 
         # Column 3: Audio, Voice & UI
         self._brief_btn = QPushButton()
-        self._brief_btn.setFixedHeight(30)
-        self._brief_btn.setFont(_mono_font(7, bold=True))
+        self._brief_btn.setFixedHeight(36)
+        self._brief_btn.setFont(_mono_font(9, bold=True))
         self._brief_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._brief_btn.clicked.connect(self._toggle_brief)
         col_ui.addWidget(self._brief_btn)
 
-        self._wake_btn = QPushButton("🎙  WAKE WORD")
-        self._wake_btn.setFixedHeight(30)
-        self._wake_btn.setFont(_mono_font(7, bold=True))
-        self._wake_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_btn.setStyleSheet(_BTN_STYLE_DIM)
-        self._wake_btn.clicked.connect(self._toggle_wake_word)
-        col_ui.addWidget(self._wake_btn)
-
-        self._wake_sleep_btn = QPushButton()
-        self._wake_sleep_btn.setFixedHeight(28)
-        self._wake_sleep_btn.setFont(_mono_font(7, bold=True))
-        self._wake_sleep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_sleep_btn.clicked.connect(self._tap_wake_manual)
-        self._wake_sleep_btn.hide()
-        col_ui.addWidget(self._wake_sleep_btn)
-
         self._ptt_btn = QPushButton()
-        self._ptt_btn.setFixedHeight(30)
-        self._ptt_btn.setFont(_mono_font(7, bold=True))
+        self._ptt_btn.setFixedHeight(36)
+        self._ptt_btn.setFont(_mono_font(9, bold=True))
         self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ptt_btn.clicked.connect(self._toggle_ptt)
         col_ui.addWidget(self._ptt_btn)
         self._refresh_talk_btns()
 
         self._hud_btn = QPushButton()
-        self._hud_btn.setFixedHeight(30)
-        self._hud_btn.setFont(_mono_font(7, bold=True))
+        self._hud_btn.setFixedHeight(36)
+        self._hud_btn.setFont(_mono_font(9, bold=True))
         self._hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hud_btn.clicked.connect(self._toggle_hud_style)
         col_ui.addWidget(self._hud_btn)
         self._refresh_hud_btn()
 
         audio_btn = QPushButton("🎧  AUDIO DEVICES")
-        audio_btn.setFixedHeight(30)
-        audio_btn.setFont(_mono_font(7, bold=True))
+        audio_btn.setFixedHeight(36)
+        audio_btn.setFont(_mono_font(9, bold=True))
         audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         audio_btn.setStyleSheet(_BTN_STYLE_DIM)
         audio_btn.clicked.connect(self._open_audio_devices)
         col_ui.addWidget(audio_btn)
 
         plugin_btn = QPushButton("🧩  PLUGINS")
-        plugin_btn.setFixedHeight(30)
-        plugin_btn.setFont(_mono_font(7, bold=True))
+        plugin_btn.setFixedHeight(36)
+        plugin_btn.setFont(_mono_font(9, bold=True))
         plugin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         plugin_btn.setStyleSheet(_BTN_STYLE_DIM)
         plugin_btn.clicked.connect(self._open_plugin_manager)
         col_ui.addWidget(plugin_btn)
-
-        settings_btn = QPushButton("⚙  PLUGIN SETTINGS")
-        settings_btn.setFixedHeight(30)
-        settings_btn.setFont(_mono_font(7, bold=True))
-        settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        settings_btn.setStyleSheet(_BTN_STYLE_DIM)
-        settings_btn.clicked.connect(self._open_plugin_settings)
-        col_ui.addWidget(settings_btn)
         col_ui.addStretch()
 
         outer.addLayout(grid)
 
         # Bottom inline App Brightness control bar
         self._brightness_btn = QPushButton("☀  APP BRIGHTNESS")
-        self._brightness_btn.setFixedHeight(28)
-        self._brightness_btn.setFont(_mono_font(7, bold=True))
+        self._brightness_btn.setFixedHeight(32)
+        self._brightness_btn.setFont(_mono_font(9, bold=True))
         self._brightness_btn.setCheckable(True)
         self._brightness_btn.setChecked(True)
         self._brightness_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -9030,10 +8993,10 @@ class MainWindow(QMainWindow):
             }}
         """)
         bp_lay = QHBoxLayout(self._brightness_panel)
-        bp_lay.setContentsMargins(12, 6, 12, 6)
-        bp_lay.setSpacing(10)
+        bp_lay.setContentsMargins(14, 10, 14, 10)
+        bp_lay.setSpacing(12)
         bp_lbl = QLabel("☀  APP BRIGHTNESS")
-        bp_lbl.setFont(_mono_font(7, bold=True))
+        bp_lbl.setFont(_mono_font(9, bold=True))
         bp_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
         bp_lay.addWidget(bp_lbl)
         self._brightness_slider = QSlider(Qt.Orientation.Horizontal)
@@ -9042,13 +9005,13 @@ class MainWindow(QMainWindow):
         self._brightness_slider.setValue(init_br)
         self._brightness_slider.setStyleSheet(f"""
             QSlider::groove:horizontal {{ background: {C.BAR_BG}; height: 6px; border-radius: 3px; }}
-            QSlider::handle:horizontal {{ background: {C.PRI}; width: 14px; margin: -4px 0; border-radius: 7px; }}
+            QSlider::handle:horizontal {{ background: {C.PRI}; width: 16px; margin: -5px 0; border-radius: 8px; }}
             QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 3px; }}
         """)
         self._brightness_val_lbl = QLabel(f"{init_br}%")
-        self._brightness_val_lbl.setFixedWidth(40)
+        self._brightness_val_lbl.setFixedWidth(48)
         self._brightness_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._brightness_val_lbl.setFont(_mono_font(8, bold=True))
+        self._brightness_val_lbl.setFont(_mono_font(9, bold=True))
         self._brightness_val_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; border: none;")
         self._brightness_slider.valueChanged.connect(lambda v: self._apply_app_brightness(v, save=True))
         bp_lay.addWidget(self._brightness_slider, stretch=1)
@@ -9390,7 +9353,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, '_quick_drawer'):
             return
         cw = self.centralWidget()
-        _W = min(760, max(540, cw.width() - 60))
+        _W = min(1040, max(780, cw.width() - 100))
         self._quick_drawer.setFixedWidth(_W)
         self._quick_drawer.adjustSize()
         _H = min(cw.height() - 40, self._quick_drawer.sizeHint().height())
@@ -10300,33 +10263,13 @@ class MainWindow(QMainWindow):
 
         lay.addStretch()
 
-        by_lbl = QLabel(f'<a href="https://www.instagram.com/prikshit_anand/" style="color: {C.TEXT_MED}; text-decoration: none;">@prikshit_anand ↗</a>')
+        by_lbl = QLabel(f'<a href="https://www.instagram.com/prikshit_anand/" style="color: {C.TEXT_MED}; text-decoration: none;">By - Prikshit</a>')
         by_lbl.setFont(_mono_font(7))
         by_lbl.setOpenExternalLinks(True)
         by_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         by_lbl.setStyleSheet("background: transparent;")
         by_lbl.setToolTip("Visit @prikshit_anand on Instagram")
         lay.addWidget(by_lbl)
-
-        lay.addWidget(_fl("·"))
-
-        yt_lbl = QLabel(f'<a href="https://www.youtube.com/@GPAEdits_Real" style="color: {C.TEXT_MED}; text-decoration: none;">@GPAEdits_Real ↗</a>')
-        yt_lbl.setFont(_mono_font(7))
-        yt_lbl.setOpenExternalLinks(True)
-        yt_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        yt_lbl.setStyleSheet("background: transparent;")
-        yt_lbl.setToolTip("Visit @GPAEdits_Real on YouTube")
-        lay.addWidget(yt_lbl)
-
-        lay.addWidget(_fl("·"))
-
-        plugins_lbl = QLabel(f'<a href="http://127.0.0.1:5000/" style="color: {C.PRI}; text-decoration: none; font-weight: bold;">PLUGINS ↗</a>')
-        plugins_lbl.setFont(_mono_font(7, bold=True))
-        plugins_lbl.setOpenExternalLinks(True)
-        plugins_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        plugins_lbl.setStyleSheet("background: transparent;")
-        plugins_lbl.setToolTip("Open Plugins Dashboard (http://127.0.0.1:5000/)")
-        lay.addWidget(plugins_lbl)
 
         return w
 
@@ -10589,7 +10532,7 @@ class MainWindow(QMainWindow):
                               else "◉  HUD: REACTOR CORE")
         self._hud_btn.setStyleSheet(style)
         self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JARVIS is "
+            "An animated head that speaks your words and shows what ULTRAVIS is "
             "doing. Tap to switch to the reactor core."
             if face else
             "A reactor core that turns with the state and moves with your voice. "
@@ -10831,7 +10774,8 @@ class MainWindow(QMainWindow):
     # ── Audio devices ────────────────────────────────────────────────────────
 
     def _open_audio_devices(self):
-        ov = AudioDeviceOverlay(parent=self.centralWidget())
+        active_name = "SPIDERVIS" if self._spider_mode else (self._assistant_name.upper() or "ULTRAVIS")
+        ov = AudioDeviceOverlay(parent=self.centralWidget(), assistant_name=active_name)
         ov.picked.connect(self._on_audio_devices_applied)
         self._centre_overlay(ov)
         self._audio_overlay = ov            # keep a reference so it isn't GC'd
@@ -10996,6 +10940,12 @@ class MainWindow(QMainWindow):
         display = "SPIDERVIS" if enabled else (self._assistant_name.upper() or "ULTRAVIS")
         if hasattr(self, "_title_lbl"):
             self._title_lbl.setText(display)
+        if hasattr(self, "_settings_hdr_lbl"):
+            self._settings_hdr_lbl.setText(f"◈  {display} SETTINGS")
+        if hasattr(self, "_input"):
+            self._input.setPlaceholderText(
+                "Ask Spidervis anything" if enabled else "Ask Ultravis anything"
+            )
         self.setWindowTitle(f"{display} — {APP_VERSION}")
 
         self.hud._grid_cache = None

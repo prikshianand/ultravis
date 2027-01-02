@@ -20,10 +20,12 @@ import time
 PLUGIN = {
     "name": "discord_call_acceptor",
     "description": (
-        "Accept or decline an incoming Discord voice or video call in the background "
+        "Accept or decline an INCOMING ringing Discord voice or video call in the background "
         "WITHOUT switching the browser, active tab, foreground window, or virtual desktop. "
         "Trigger phrases: 'accept Discord call', 'answer Discord call', 'pick up Discord call', "
         "'decline Discord call', 'reject Discord call'. "
+        "For an ONGOING call or VC (mute, unmute, turn camera on/off, deafen, leave/end/cut VC), "
+        "use active_call_controller instead. "
         "NEVER use browser_control or switch windows/tabs to answer a call. "
         "Only tell the user the call was accepted if this tool explicitly reports success."
     ),

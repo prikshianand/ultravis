@@ -22,10 +22,12 @@ import time
 PLUGIN = {
     "name": "whatsapp_call_acceptor",
     "description": (
-        "Accept or decline an incoming WhatsApp voice or video call in the background "
+        "Accept or decline an INCOMING ringing WhatsApp voice or video call in the background "
         "WITHOUT switching the browser, active tab, foreground window, or virtual desktop. "
         "Trigger phrases: 'accept WhatsApp call', 'answer WhatsApp call', "
         "'pick up WhatsApp call', 'decline WhatsApp call', 'reject WhatsApp call'. "
+        "For an ONGOING call or video call (mute, unmute, turn camera on/off, leave/end/cut call), "
+        "use active_call_controller instead. "
         "NEVER use browser_control or switch windows/tabs to answer a call. "
         "Only tell the user the call was accepted if this tool explicitly reports success."
     ),
